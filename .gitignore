@@ -1,0 +1,25 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Dataset inputs, processed data and generated indexes stay local.
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+artifacts/
+*.faiss
+*.index
+
+# Local environment and editor settings.
+.env
+.env.*
+!.env.example
+.vscode/
