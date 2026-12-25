@@ -1,0 +1,5 @@
+Name,Age,Gender,Blood Type,Medical Condition,Date of Admission,Doctor,Hospital,Insurance Provider,Billing Amount,Room Number,Admission Type,Discharge Date,Medication,Test Results
+sYnThEtIc PaTiEnT oNe,34,Female,O+,Arthritis,2024-01-10,Dr. Example Alpha,Example General Hospital,Aetna,12345.6789,101,Elective,2024-01-15,Aspirin,Normal
+sYnThEtIc PaTiEnT oNe,34,Female,O+,Arthritis,2024-01-10,Dr. Example Alpha,Example General Hospital,Aetna,12345.6789,101,Elective,2024-01-15,Aspirin,Normal
+Synthetic Patient Two,52,Male,A-,"Diabetes",2024-02-01,Placeholder Beta Jr.,"Example Clinic, LLC",Blue Cross,-125.50,204,Urgent,2024-02-05,Lipitor,Abnormal
+  Synthetic Patient Three  ,41,Female,B+,N/A,2024-03-12,   ,Unknown,Cigna,890.00,305,Emergency,2024-03-18,,Inconclusive
