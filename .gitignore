@@ -14,6 +14,7 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/intermediate/entities/
 artifacts/
 *.faiss
 *.index
@@ -23,3 +24,6 @@ artifacts/
 .env.*
 !.env.example
 .vscode/
+
+#Reports 
+Reports/
