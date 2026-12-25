@@ -26,7 +26,8 @@ supported by a verified mechanism, assumptions and composition analysis.
 Dataset: [Healthcare Dataset on Kaggle](https://www.kaggle.com/datasets/prasad22/healthcare-dataset)
 
 The Kaggle page describes the data as synthetic and generated using Faker.
-Its description names these expected fields:
+We downloaded version 2 (`healthcare_dataset.csv`) and profiled the actual
+file locally. It contains 55,500 rows and these 15 headers:
 
 ```text
 Name, Age, Gender, Blood Type, Medical Condition, Date of Admission, Doctor,
@@ -34,19 +35,31 @@ Hospital, Insurance Provider, Billing Amount, Room Number, Admission Type,
 Discharge Date, Medication, Test Results
 ```
 
-These are the publisher's documented fields, **not a verified inspection of
-the downloaded CSV**. Before implementing column-dependent logic, Member 1
-must inspect the actual file's name, header, types, missing values and
-duplicates and record the results without committing patient-like row data.
-The published field list does not include a patient ID. Do not treat `Name`
-or any other field as a unique patient identifier without testing and
-documenting the limitations. Entity linking must account for the fact that
-the dataset may not provide a reliable persistent patient key.
+The profile found no blank rows or missing cells, 534 repeated full rows
+(after trimming outer whitespace), and no rows with a different number of
+fields. `Age` and `Room Number` parse as integers, `Billing Amount` as a
+decimal, both date fields parse as dates, and the remaining values are text.
+Treat `Room Number` as a categorical identifier, not a numeric measurement.
+The profile reports aggregate counts only; it does not print patient-like
+values.
 
-Place the downloaded CSV under `data/raw/` for local work. Raw and processed
-data are ignored by Git; do not commit them. The Kaggle page identifies the
-dataset license as CC0, but preserve dataset attribution in project
-documentation.
+The file has no patient-ID column. `Name` has 40,235 distinct
+case/whitespace-normalized values across 55,500 rows, so names repeat. This
+does not prove that repeated names belong to the same person. The loader
+therefore creates a deterministic source-record/document ID and leaves
+`patient_id` unset; entity linking requires a separately documented method.
+Repeated rows are preserved rather than silently removed.
+
+Keep the downloaded archive and extracted CSV under `data/raw/`. Raw and
+processed data are ignored by Git; do not commit them. Run the aggregate
+profile without displaying row values:
+
+```powershell
+py -m multirag.data.profile data\raw\healthcare_dataset.csv
+```
+
+The Kaggle page identifies the dataset license as CC0, but preserve dataset
+attribution in project documentation.
 
 ## Repository structure
 
@@ -71,8 +84,11 @@ FYP-Project/
 └── README.md
 ```
 
-Subpackages establish ownership boundaries only; feature behavior will be
-added incrementally on member branches.
+Subpackages establish ownership boundaries. Member 1's initial data/RAG layer
+is implemented in `multirag.data` and `multirag.retrieval`: it validates the
+observed headers, streams records, preserves extra columns, creates stable
+record/document/chunk IDs, and provides BM25, FAISS cosine search and a
+generator-injected baseline RAG wrapper.
 
 ## Setup, run and check
 
@@ -85,10 +101,74 @@ py -m pip install -e ".[dev]"
 py -m pytest
 ```
 
-The scaffold test checks that the package boundaries import. Once feature
-modules are added, each member must add focused tests and update this README
-with changed commands or dependencies. No LLM credentials, external service,
-or downloaded dataset is needed to run the scaffold tests.
+The base install includes the FAISS CPU index. To use the default
+Sentence Transformers encoder, install its optional dependency:
+
+```powershell
+py -m pip install -e ".[dev,embeddings]"
+```
+
+The first encoder construction downloads
+`sentence-transformers/all-MiniLM-L6-v2` unless it is already cached. Tests
+cover package imports, schema validation, aggregate profiling, document and
+chunk IDs, BM25 ranking, FAISS search/persistence and baseline retrieval.
+They use a deterministic fake encoder and require neither model downloads nor
+LLM credentials. Update this README when commands, dependencies or interfaces
+change.
+
+To profile a local dataset and stream it into record documents:
+
+```powershell
+py -m multirag.data.profile data\raw\healthcare_dataset.csv
+```
+
+Build the document mapping, chunk metadata and local FAISS cosine index:
+
+```powershell
+py -m multirag.data.build --build-index
+```
+
+This writes `document_manifest.csv` (the complete
+`source_record_id -> document_id` mapping), `chunk_manifest.csv`,
+`document_chunks.jsonl`, `healthcare.faiss` and `healthcare.faiss.json` under
+`data/processed/`. All are Git-ignored. The JSONL and FAISS metadata include
+the full synthetic record text; do not commit them.
+
+```python
+from multirag.data.dataset import iter_records
+from multirag.data.documents import chunk_document, records_to_documents
+from multirag.retrieval.embeddings import SentenceTransformerEmbedder
+from multirag.retrieval.faiss_index import FaissVectorIndex
+
+index = FaissVectorIndex.load(
+    r"data\processed\healthcare.faiss",
+    encoder=SentenceTransformerEmbedder(),
+)
+matches = index.search("What medication was prescribed?", top_k=5)
+```
+
+`BM25Retriever` is available as a dependency-light lexical baseline.
+`HybridRetriever` combines lexical and FAISS rankings using reciprocal-rank
+fusion. `BaselineRAG` accepts any retriever and an injected answer-generation
+callback; privacy policy and response screening are not yet wired into this
+baseline.
+
+### Initial retrieval smoke evaluation
+
+On 25 deterministic rows from the downloaded dataset, queries were generated
+from each row's age, medical condition, medication, admission type and blood
+type. The expected result was that exact source document. Recall was:
+
+| Retriever | Recall@5 | Recall@20 |
+|---|---:|---:|
+| BM25 | 0.80 | 1.00 |
+| FAISS cosine (`all-MiniLM-L6-v2`) | 0.00 | 0.04 |
+| Weighted hybrid (BM25 weight 1.5, dense weight 1.0) | 0.80 | 1.00 |
+
+This is a small same-dataset smoke check, not a general retrieval benchmark.
+For this structured, field-labelled dataset, BM25/hybrid outperformed dense
+search on exact-row queries; evaluate with representative user questions
+before selecting production retrieval weights.
 
 ## Four-member branch workflow
 
@@ -139,6 +219,8 @@ attribution and license notices if code is adapted.
 | Date | Change |
 |---|---|
 | 2026-12-24 | Added initial team scaffold, ownership boundaries, dataset notes, branch workflow and test setup. |
+| 2026-12-24 | Inspected Kaggle dataset v2; added schema-checked loading, record documents/chunks, aggregate profiling, BM25 and FAISS-backed baseline retrieval. |
+| 2026-12-25 | Added full source-record/document and chunk manifests, built the 55,500-vector FAISS index, and measured BM25/dense/hybrid smoke retrieval. |
 
 Update this log and the relevant sections whenever project structure,
 dependencies, interfaces, setup commands or behavior change.

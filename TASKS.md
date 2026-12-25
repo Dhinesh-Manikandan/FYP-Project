@@ -20,21 +20,34 @@ each pull request.
 
 **Branch:** `feature/member-1-data-rag`
 
-1. [ ] Download the Kaggle file locally and record the filename, exact header,
+1. [x] Download the Kaggle file locally and record the filename, exact header,
    dtypes, row count, missing-value summary and duplicate summary without
-   including row samples in committed docs.
-2. [ ] Determine whether there is a stable patient identifier. Do not assume
+   including row samples in committed docs. **Done:** version 2 contains
+   55,500 rows, 15 expected headers, no blank fields, 534 repeated full rows
+   after trimming outer whitespace and no malformed-width rows.
+2. [x] Determine whether there is a stable patient identifier. Do not assume
    `Name` uniquely identifies a patient; document collisions and limitations.
-3. [ ] Define shared `Document`/`Chunk` schemas with Member 3. Include
+   **Done:** no patient-ID field exists; normalized names repeat. The loader
+   leaves `patient_id` unset.
+3. [ ] Confirm shared `Document`/`Chunk` schemas with Member 3. Include
    `document_id`, `chunk_id`, source metadata and an optional `patient_id`
-   only if source evidence supports it.
-4. [ ] Implement loading, validation, cleaning and record-to-document
+   only if source evidence supports it. **Member 1 proposal** is documented
+   in `docs/interfaces.md`; Member 3's branch currently uses a conflicting
+   source-record ID and must align before integration.
+4. [x] Implement loading, validation, cleaning and record-to-document
    conversion; make schema expectations configurable rather than silently
-   dropping unknown columns.
-5. [ ] Implement chunking, embeddings, FAISS indexing and baseline retrieval.
-6. [ ] Add tests for malformed headers, missing values, stable IDs, chunk
+   dropping unknown columns. **Done:** known required headers are validated,
+   additional columns are preserved, and raw values are retained while
+   document text trims surrounding whitespace.
+5. [x] Finish verifying chunking, embeddings, FAISS indexing and baseline
+   retrieval. **Done:** field-preserving chunks, SentenceTransformer adapter,
+   55,500-vector FAISS cosine index with persistence, BM25 and weighted
+   reciprocal-rank hybrid baselines, and injected-generator RAG wrapper.
+   Actual model encoding/indexing passed; a deterministic 25-row retrieval
+   smoke evaluation is summarized in the README.
+6. [x] Add tests for malformed headers, missing values, stable IDs, chunk
    metadata and retrieval over a tiny synthetic fixture.
-7. [ ] Document local data placement, reproducible index creation and run
+7. [x] Document local data placement, reproducible index creation and run
    commands in the README.
 
 **Acceptance:** a new developer can load the locally supplied dataset after
@@ -105,7 +118,7 @@ approved response and ledger update are connected in the documented order.
 
 ## Integration checklist (project coordinator)
 
-- [ ] Merge the scaffold to `main`.
+- [x] Merge the scaffold to `main`.
 - [ ] Agree and record shared IDs/contracts in `docs/`.
 - [ ] Merge Member 1's schema and baseline retrieval.
 - [ ] Merge Member 2's policy interface and Member 3's ledger interface;
