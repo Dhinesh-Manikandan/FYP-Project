@@ -85,10 +85,20 @@ py -m pip install -e ".[dev]"
 py -m pytest
 ```
 
+If `py` is unavailable on Windows, substitute `python` (for example `python -m pytest`).
+
+The privacy policy module (`src/multirag/privacy/`) uses only the Python standard library and ships with a default JSON configuration (`src/multirag/privacy/default_policy.json`). See [src/multirag/privacy/README.md](src/multirag/privacy/README.md) for sensitivity tiers, cumulative exposure thresholds, fail-closed guarantees, and DP-MultiRAG attribution.
+
+To run only the privacy policy test suite:
+
+```powershell
+python -m pytest tests/test_privacy_policy.py
+```
+
 The scaffold test checks that the package boundaries import. Once feature
 modules are added, each member must add focused tests and update this README
 with changed commands or dependencies. No LLM credentials, external service,
-or downloaded dataset is needed to run the scaffold tests.
+or downloaded dataset is needed to run the scaffold or privacy policy tests.
 
 ## Four-member branch workflow
 
@@ -139,6 +149,7 @@ attribution and license notices if code is adapted.
 | Date | Change |
 |---|---|
 | 2026-12-24 | Added initial team scaffold, ownership boundaries, dataset notes, branch workflow and test setup. |
+| 2026-12-25 | Implemented Member 2 privacy policy engine, `default_policy.json`, evidence transformations, response screener, attribution docs, and unit tests on `feature/member-2-privacy-policy`. Verified local Kaggle CSV header (15 columns, 55,500 rows, 534 exact duplicates, 0 missing values; `Name` has 49,992 case-sensitive / 40,235 case-insensitive unique strings). |
 
 Update this log and the relevant sections whenever project structure,
 dependencies, interfaces, setup commands or behavior change.

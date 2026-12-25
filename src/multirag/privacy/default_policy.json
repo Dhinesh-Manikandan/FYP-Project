@@ -1,0 +1,207 @@
+{
+  "policy_id": "healthcare-default-v1",
+  "version": "1.0.0",
+  "description": "Default attribute sensitivity and cumulative exposure policy for the documented Kaggle Healthcare Dataset schema (prasad22/healthcare-dataset). Notice: publisher-documented column names only; verify against the locally downloaded CSV before production runs. Application-level exposure scores are NOT formal differential privacy guarantees.",
+  "unknown_attribute_action": "REDACT",
+  "ambiguous_link_action": "GENERALIZE",
+  "abstain_message": "I cannot disclose this information due to privacy policy restrictions.",
+  "thresholds": {
+    "generalize_threshold": 0.35,
+    "redact_threshold": 0.65,
+    "abstain_threshold": 0.90,
+    "min_sufficiency": 0.30,
+    "max_attributes_per_entity": 8,
+    "doc_exposure_weight": 0.40,
+    "entity_exposure_weight": 0.60
+  },
+  "attributes": [
+    {
+      "name": "Name",
+      "sensitivity": "CRITICAL",
+      "default_action": "REDACT",
+      "weight": 0.50,
+      "generalize_strategy": "pseudo_label",
+      "redaction_token": "[REDACTED_NAME]",
+      "description": "Direct patient display name. Never assume unique patient ID.",
+      "aliases": ["name", "patient_name", "full_name"]
+    },
+    {
+      "name": "Age",
+      "sensitivity": "MODERATE",
+      "default_action": "GENERALIZE",
+      "weight": 0.15,
+      "generalize_strategy": "age_band",
+      "redaction_token": "[REDACTED_AGE]",
+      "description": "Numeric patient age; generalize into 10-year bands.",
+      "aliases": ["age", "patient_age"]
+    },
+    {
+      "name": "Gender",
+      "sensitivity": "LOW",
+      "default_action": "ALLOW",
+      "weight": 0.08,
+      "generalize_strategy": "label",
+      "redaction_token": "[REDACTED_GENDER]",
+      "description": "Broad demographic attribute.",
+      "aliases": ["gender", "sex"]
+    },
+    {
+      "name": "Blood Type",
+      "sensitivity": "HIGH",
+      "default_action": "GENERALIZE",
+      "weight": 0.25,
+      "generalize_strategy": "blood_group",
+      "redaction_token": "[REDACTED_BLOOD_TYPE]",
+      "description": "Specific blood type including Rh factor; generalizes to ABO group or label.",
+      "aliases": ["blood_type", "bloodtype", "blood group"]
+    },
+    {
+      "name": "Medical Condition",
+      "sensitivity": "HIGH",
+      "default_action": "ALLOW",
+      "weight": 0.30,
+      "generalize_strategy": "label",
+      "redaction_token": "[REDACTED_CONDITION]",
+      "description": "Primary clinical diagnosis; allowed at low exposure for clinical QA, escalated as exposure grows.",
+      "aliases": ["medical_condition", "condition", "diagnosis"]
+    },
+    {
+      "name": "Date of Admission",
+      "sensitivity": "HIGH",
+      "default_action": "GENERALIZE",
+      "weight": 0.25,
+      "generalize_strategy": "year_quarter",
+      "redaction_token": "[REDACTED_DATE]",
+      "description": "Exact admission date; strong quasi-identifier when combined with hospital/age.",
+      "aliases": ["date_of_admission", "admission_date"]
+    },
+    {
+      "name": "Discharge Date",
+      "sensitivity": "HIGH",
+      "default_action": "GENERALIZE",
+      "weight": 0.25,
+      "generalize_strategy": "year_quarter",
+      "redaction_token": "[REDACTED_DATE]",
+      "description": "Exact discharge date; reveals length of stay when paired with admission date.",
+      "aliases": ["discharge_date", "date_of_discharge"]
+    },
+    {
+      "name": "Doctor",
+      "sensitivity": "MODERATE",
+      "default_action": "GENERALIZE",
+      "weight": 0.18,
+      "generalize_strategy": "doctor_role",
+      "redaction_token": "[REDACTED_DOCTOR]",
+      "description": "Attending clinician name; generalize to generic role.",
+      "aliases": ["doctor", "physician", "attending_doctor"]
+    },
+    {
+      "name": "Hospital",
+      "sensitivity": "MODERATE",
+      "default_action": "GENERALIZE",
+      "weight": 0.20,
+      "generalize_strategy": "hospital_label",
+      "redaction_token": "[REDACTED_HOSPITAL]",
+      "description": "Facility name; quasi-identifier when paired with dates or demographics.",
+      "aliases": ["hospital", "facility", "hospital_name"]
+    },
+    {
+      "name": "Insurance Provider",
+      "sensitivity": "MODERATE",
+      "default_action": "GENERALIZE",
+      "weight": 0.15,
+      "generalize_strategy": "insurance_label",
+      "redaction_token": "[REDACTED_INSURANCE]",
+      "description": "Payer/insurer information.",
+      "aliases": ["insurance_provider", "insurance", "insurer"]
+    },
+    {
+      "name": "Billing Amount",
+      "sensitivity": "HIGH",
+      "default_action": "GENERALIZE",
+      "weight": 0.25,
+      "generalize_strategy": "billing_band",
+      "redaction_token": "[REDACTED_BILLING]",
+      "description": "Exact billing figure; unique float values act as fingerprinting quasi-identifiers.",
+      "aliases": ["billing_amount", "billing", "amount", "cost"]
+    },
+    {
+      "name": "Room Number",
+      "sensitivity": "HIGH",
+      "default_action": "GENERALIZE",
+      "weight": 0.28,
+      "generalize_strategy": "room_floor",
+      "redaction_token": "[REDACTED_ROOM]",
+      "description": "Exact room number; reveals inpatient location.",
+      "aliases": ["room_number", "room", "room_no"]
+    },
+    {
+      "name": "Admission Type",
+      "sensitivity": "LOW",
+      "default_action": "ALLOW",
+      "weight": 0.08,
+      "generalize_strategy": "label",
+      "redaction_token": "[REDACTED_ADMISSION_TYPE]",
+      "description": "Coarse encounter type (e.g. Emergency, Elective, Urgent).",
+      "aliases": ["admission_type"]
+    },
+    {
+      "name": "Medication",
+      "sensitivity": "HIGH",
+      "default_action": "ALLOW",
+      "weight": 0.28,
+      "generalize_strategy": "label",
+      "redaction_token": "[REDACTED_MEDICATION]",
+      "description": "Prescribed medication; allowed at low exposure, escalated when combined with identity or high exposure.",
+      "aliases": ["medication", "drug", "prescription"]
+    },
+    {
+      "name": "Test Results",
+      "sensitivity": "HIGH",
+      "default_action": "ALLOW",
+      "weight": 0.28,
+      "generalize_strategy": "label",
+      "redaction_token": "[REDACTED_TEST_RESULT]",
+      "description": "Coarse lab outcome (e.g. Normal, Abnormal, Inconclusive); escalated at higher exposure.",
+      "aliases": ["test_results", "test_result", "lab_results"]
+    }
+  ],
+  "combination_rules": [
+    {
+      "name": "direct_identifier_with_clinical_record",
+      "attributes": ["Name", "Medical Condition"],
+      "target_attributes": ["Name"],
+      "action": "REDACT",
+      "min_exposure": 0.0,
+      "reason": "Direct identifier combined with diagnosis risks explicit identity-health linkage; redact identifier."
+    },
+    {
+      "name": "quasi_identifier_hospital_date_profile",
+      "attributes": ["Age", "Gender", "Hospital", "Date of Admission"],
+      "action": "GENERALIZE",
+      "min_exposure": 0.0,
+      "reason": "Demographic + facility + exact admission date forms a re-identification quasi-identifier."
+    },
+    {
+      "name": "room_and_admission_date_location_trace",
+      "attributes": ["Room Number", "Date of Admission"],
+      "action": "REDACT",
+      "min_exposure": 0.25,
+      "reason": "Room number combined with admission date enables physical location tracing."
+    },
+    {
+      "name": "cross_attribute_clinical_financial_bundle",
+      "attributes": ["Medical Condition", "Medication", "Test Results", "Billing Amount"],
+      "action": "REDACT",
+      "min_exposure": 0.35,
+      "reason": "Cumulative release of full clinical and financial profile exceeds allowed exposure profile."
+    },
+    {
+      "name": "identity_financial_reconstruction",
+      "attributes": ["Name", "Billing Amount", "Insurance Provider"],
+      "action": "ABSTAIN",
+      "min_exposure": 0.50,
+      "reason": "Combined identity and financial details under elevated exposure must be withheld."
+    }
+  ]
+}
