@@ -137,7 +137,7 @@ def test_normalize_mention_preserves_original_value_and_provenance() -> None:
         occurrence_id="OCC_0123456789ABCDEF",
         entity_type=EntityType.PATIENT,
         original_value="  sYnThEtIc   PaTiEnT  ",
-        source_record_id="REC_000001",
+        source_record_id="healthcare-v2-row-000001",
         source_attribute="Name",
         source_file="synthetic.csv",
         extraction_method="ner",
@@ -176,7 +176,7 @@ def test_phase3_to_phase4_synthetic_fixture_pipeline() -> None:
     rec1_name = next(
         m
         for m in normalized
-        if m.source_record_id == "REC_000001" and m.source_attribute == "Name"
+        if m.source_record_id == "healthcare-v2-row-000001" and m.source_attribute == "Name"
     )
     assert rec1_name.original_value == "sYnThEtIc PaTiEnT oNe"
     assert rec1_name.normalized_value == "synthetic patient one"
@@ -184,7 +184,7 @@ def test_phase3_to_phase4_synthetic_fixture_pipeline() -> None:
     rec4_name = next(
         m
         for m in normalized
-        if m.source_record_id == "REC_000004" and m.source_attribute == "Name"
+        if m.source_record_id == "healthcare-v2-row-000004" and m.source_attribute == "Name"
     )
     assert rec4_name.original_value == "  Synthetic Patient Three  "
     assert rec4_name.normalized_value == "synthetic patient three"

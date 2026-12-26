@@ -50,19 +50,19 @@ def test_enums_match_finalized_phase2_schema() -> None:
 
 def test_source_record_and_occurrence_omit_document_id() -> None:
     record = SourceRecord(
-        source_record_id="REC_000001",
+        source_record_id="healthcare-v2-row-000001",
         row_index=1,
         source_file="synthetic.csv",
         source_row_hash=compute_source_row_hash(["a", "b"]),
         metadata={"Age": "30"},
     )
     occurrence = EntityOccurrence(
-        occurrence_id=build_occurrence_id("REC_000001", "Name", EntityType.PATIENT),
+        occurrence_id=build_occurrence_id("healthcare-v2-row-000001", "Name", EntityType.PATIENT),
         entity_id=None,
         entity_type=EntityType.PATIENT,
         original_value="Synthetic Patient",
         normalized_value="synthetic patient",
-        source_record_id="REC_000001",
+        source_record_id="healthcare-v2-row-000001",
         source_attribute="Name",
         source_file="synthetic.csv",
     )
@@ -84,9 +84,15 @@ def test_source_row_hash_is_unambiguous_and_order_sensitive() -> None:
 
 
 def test_id_generation_is_deterministic_and_blocks_patient_entity_id() -> None:
-    assert format_source_record_id(1) == "REC_000001"
+    assert format_source_record_id(1) == "healthcare-v2-row-000001"
+    assert format_source_record_id(2) == "healthcare-v2-row-000002"
+    assert format_source_record_id(55500) == "healthcare-v2-row-055500"
+    assert format_source_record_id(1, dataset_version="3") == "healthcare-v3-row-000001"
+    assert format_source_record_id(1) == format_source_record_id(1)
     with pytest.raises(ValueError):
         format_source_record_id(0)
+    with pytest.raises(ValueError, match="dataset_version"):
+        format_source_record_id(1, dataset_version="  ")
 
     diag_id_1 = build_entity_id(EntityType.DIAGNOSIS, "arthritis")
     diag_id_2 = build_entity_id(EntityType.DIAGNOSIS, "arthritis")
@@ -105,11 +111,11 @@ def test_id_generation_is_deterministic_and_blocks_patient_entity_id() -> None:
 
 def test_id_collision_guard_raises_on_conflict() -> None:
     guard = IdCollisionGuard()
-    assert guard.register("OCC_ABC", ("REC_000001", "Name", "PATIENT", 0)) == "OCC_ABC"
+    assert guard.register("OCC_ABC", ("healthcare-v2-row-000001", "Name", "PATIENT", 0)) == "OCC_ABC"
     # Re-registering the exact same key is allowed.
-    assert guard.register("OCC_ABC", ("REC_000001", "Name", "PATIENT", 0)) == "OCC_ABC"
+    assert guard.register("OCC_ABC", ("healthcare-v2-row-000001", "Name", "PATIENT", 0)) == "OCC_ABC"
     with pytest.raises(ValueError, match="collision"):
-        guard.register("OCC_ABC", ("REC_000002", "Name", "PATIENT", 0))
+        guard.register("OCC_ABC", ("healthcare-v2-row-000002", "Name", "PATIENT", 0))
 
 
 def test_entity_occurrence_and_canonical_entity_invariants() -> None:
@@ -121,7 +127,7 @@ def test_entity_occurrence_and_canonical_entity_invariants() -> None:
             entity_type=EntityType.DOCTOR,
             original_value="Example Doc",
             normalized_value="example doc",
-            source_record_id="REC_000001",
+            source_record_id="healthcare-v2-row-000001",
             source_attribute="Doctor",
             link_status=LinkStatus.UNLINKED,
         )
@@ -134,7 +140,7 @@ def test_entity_occurrence_and_canonical_entity_invariants() -> None:
             entity_type=EntityType.DIAGNOSIS,
             original_value="Asthma",
             normalized_value="asthma",
-            source_record_id="REC_000001",
+            source_record_id="healthcare-v2-row-000001",
             source_attribute="Medical Condition",
             link_status=LinkStatus.CONFIRMED,
             link_method=LinkMethod.EXACT_CONTROLLED_VOCAB,
@@ -184,9 +190,9 @@ def test_entity_occurrence_and_canonical_entity_invariants() -> None:
 
 
 def test_record_document_link_and_extraction_result_serialization() -> None:
-    link_whole = RecordDocumentLink("REC_000001", "doc-a")
-    link_attr = RecordDocumentLink("REC_000001", "doc-b", source_attribute="Medication")
-    link_merged = RecordDocumentLink("REC_000002", "doc-a")
+    link_whole = RecordDocumentLink("healthcare-v2-row-000001", "doc-a")
+    link_attr = RecordDocumentLink("healthcare-v2-row-000001", "doc-b", source_attribute="Medication")
+    link_merged = RecordDocumentLink("healthcare-v2-row-000002", "doc-a")
     assert link_whole.to_dict()["source_attribute"] is None
     assert link_attr.to_dict()["source_attribute"] == "Medication"
     assert link_merged.to_dict()["document_id"] == "doc-a"
@@ -197,7 +203,7 @@ def test_record_document_link_and_extraction_result_serialization() -> None:
         canonical_entities=(),
         skipped_fields=(
             SkippedField(
-                source_record_id="REC_000001",
+                source_record_id="healthcare-v2-row-000001",
                 source_attribute="Medication",
                 entity_type=EntityType.MEDICATION,
                 raw_value="",

@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
 from multirag.data.dataset import EXPECTED_COLUMNS, iter_records
-from multirag.data.documents import DocumentChunk, chunk_document, record_to_document
+from multirag.data.documents import (
+    DocumentChunk,
+    chunk_record,
+)
 
 
 DOCUMENT_FIELDS = (
@@ -64,6 +67,7 @@ def build_dataset(
     document_manifest = destination / "document_manifest.csv"
     chunk_manifest = destination / "chunk_manifest.csv"
     chunk_records = destination / "document_chunks.jsonl"
+    chunk_attributes = destination / "chunk_attributes.jsonl"
     index_path = destination / "healthcare.faiss"
 
     index = None
@@ -79,6 +83,7 @@ def build_dataset(
         document_manifest.open("w", encoding="utf-8", newline="") as document_stream,
         chunk_manifest.open("w", encoding="utf-8", newline="") as chunk_stream,
         chunk_records.open("w", encoding="utf-8") as chunk_jsonl_stream,
+        chunk_attributes.open("w", encoding="utf-8") as chunk_attributes_stream,
     ):
         document_writer = csv.DictWriter(
             document_stream,
@@ -97,19 +102,20 @@ def build_dataset(
                 source_path,
                 expected_columns=expected_columns,
             ):
-                document = record_to_document(record)
+                document_id = f"doc-{record.source_record_id}"
                 document_count += 1
                 document_writer.writerow(
                     {
                         "source_record_id": record.source_record_id,
-                        "document_id": document.document_id,
+                        "document_id": document_id,
                         "dataset_version": record.dataset_version,
                         "source_file": record.source_file,
                         "source_row": record.source_row,
                         "patient_id": record.patient_id or "",
                     }
                 )
-                for chunk in chunk_document(document, max_chars=chunk_size):
+                for attributed in chunk_record(record, max_chars=chunk_size):
+                    chunk = attributed.chunk
                     chunk_count += 1
                     chunk_writer.writerow(
                         {
@@ -135,6 +141,20 @@ def build_dataset(
                         )
                         + "\n"
                     )
+                    chunk_attributes_stream.write(
+                        json.dumps(
+                            {
+                                "chunk_id": chunk.chunk_id,
+                                "document_id": chunk.document_id,
+                                "source_record_id": record.source_record_id,
+                                "source_attributes": list(
+                                    attributed.source_attributes
+                                ),
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
                     yield chunk
 
         if index is None:
@@ -154,6 +174,7 @@ def build_dataset(
         "document_manifest": str(document_manifest),
         "chunk_manifest": str(chunk_manifest),
         "chunk_records": str(chunk_records),
+        "chunk_attributes": str(chunk_attributes),
         "faiss_index": str(index_path) if index is not None else None,
     }
 

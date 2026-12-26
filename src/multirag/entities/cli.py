@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Sequence, TextIO
 
 from .pipeline import run_entity_extraction_pipeline
+from .schema import DEFAULT_DATASET_VERSION
 from .storage import JsonlEntityStore, StorageManifest
 
 DEFAULT_OUTPUT_DIR = Path("data") / "intermediate" / "entities"
@@ -69,6 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Input CSV text encoding (default: utf-8-sig).",
     )
     export_parser.add_argument(
+        "--dataset-version",
+        default=DEFAULT_DATASET_VERSION,
+        help=(
+            "Dataset version embedded in source_record_id "
+            f"(default: {DEFAULT_DATASET_VERSION})."
+        ),
+    )
+    export_parser.add_argument(
         "--no-diagnostics",
         action="store_true",
         help="Skip standalone duplicate/near-duplicate advisory notes.",
@@ -79,11 +88,18 @@ def build_parser() -> argparse.ArgumentParser:
 def _print_manifest_summary(
     manifest: StorageManifest,
     output_dir: Path,
+    backup_dir: Path,
     stream: TextIO,
 ) -> None:
+    backup_line = (
+        f"Previous backup directory: {backup_dir.as_posix()}"
+        if backup_dir.is_dir()
+        else "Previous backup directory: none (no previous valid generation)"
+    )
     lines = [
         "Export completed successfully.",
         f"Output directory: {output_dir.as_posix()}",
+        backup_line,
         f"Schema version: {manifest.schema_version}",
         f"Source file: {manifest.source_file}",
         f"Generated at: {manifest.generated_at}",
@@ -116,21 +132,23 @@ def _run_export(
         stderr.write(f"Error: input path is not a file: {input_path}\n")
         return 1
 
+    store = JsonlEntityStore(output_dir)
     try:
         result = run_entity_extraction_pipeline(
             input_path,
             include_diagnostics=not args.no_diagnostics,
             encoding=args.encoding,
+            dataset_version=args.dataset_version,
         )
-        manifest = JsonlEntityStore(output_dir).save(
+        manifest = store.save(
             result,
             source_file=input_path.name,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         stderr.write(f"Error: export failed: {exc}\n")
         return 1
 
-    _print_manifest_summary(manifest, output_dir, stdout)
+    _print_manifest_summary(manifest, output_dir, store.backup_dir, stdout)
     return 0
 
 

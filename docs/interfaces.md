@@ -91,11 +91,44 @@ remains `None` (blank in CSV manifests). Do not infer it from `Name`.
 `py -m multirag.data.build` writes local outputs under `data/processed/`:
 
 - `document_manifest.csv`: `source_record_id` to `document_id` and source
-  metadata.
+  metadata. Columns: `source_record_id`, `document_id`, `dataset_version`,
+  `source_file`, `source_row`, `patient_id`.
 - `chunk_manifest.csv`: chunk/document/source ID mapping and chunk metadata.
+  Columns: `chunk_id`, `document_id`, `source_record_id`, `dataset_version`,
+  `source_file`, `source_row`, `patient_id`, `chunk_index`.
 - `document_chunks.jsonl`: chunk text and the corresponding metadata, one
   chunk per line.
+- `chunk_attributes.jsonl`: attribute-to-chunk provenance mapping (IDs and
+  source column names only; no cell values or patient text), one chunk per
+  line:
+  ```json
+  {
+    "chunk_id": "doc-healthcare-v2-row-000001-chunk-0001",
+    "document_id": "doc-healthcare-v2-row-000001",
+    "source_record_id": "healthcare-v2-row-000001",
+    "source_attributes": ["Name", "Medical Condition"]
+  }
+  ```
 - With `--build-index`: `healthcare.faiss` and its matching JSON metadata.
+
+#### Attribute-to-chunk resolution
+
+- `chunk_attributes.jsonl` joins directly to `chunk_manifest.csv` on
+  `chunk_id`, `document_id`, and `source_record_id`. It preserves the original
+  CSV column order and deduplicates attribute names within each chunk.
+- `EntityDocumentIndex` (`multirag.entities.document_links`) accepts optional
+  `chunk_attribute_links` (or `chunk_attributes_path` in
+  `build_entity_document_index()`). When loaded, `chunks_for_occurrence()`
+  filters mapped document chunks to those tagged with the occurrence's
+  `(source_record_id, source_attribute)`, ordered by `chunk_index`.
+- **Backward compatibility:** When no attribute mapping is loaded,
+  `chunks_for_occurrence()` preserves Phase 6.2 fallback behavior by returning
+  all ordered chunks belonging to the occurrence's mapped document(s). Pass
+  `require_attribute_match=True` to raise `ValueError` instead of falling back.
+- **Provenance limitation:** `chunk_attributes.jsonl` records which source CSV
+  column(s) contributed text to a chunk (including continuation chunks when a
+  long attribute is split). It does **not** track character-level semantic
+  entity spans within free text.
 
 Generated data outputs remain Git-ignored. Do not commit or share the full
 chunk text or raw manifest if it contains patient-like data; the ID format
@@ -103,8 +136,11 @@ and aggregate counts are safe to communicate for integration.
 
 ## Other module handoff shapes
 
-These are proposed contracts and must be aligned with the owning branches
-before integration:
+`RecordDocumentLink`, `EntityOccurrence`, and `CanonicalEntity` (along with
+`DocumentChunkLink`, `ChunkAttributeLink`, and `EntityDocumentIndex` below) are
+implemented. `PolicyDecision`, `TurnRequest`, and `TurnResponse` remain
+proposed contracts and must be aligned with the owning branches before
+integration:
 
 ```text
 RecordDocumentLink:
@@ -164,6 +200,67 @@ TurnResponse:
   `INSURANCE_PROVIDER`). `DOCTOR`, `HOSPITAL`, and out-of-vocabulary values
   carry `PROVISIONAL` (exact normalized match only — not a verified real-world
   identity).
+- **Source ID alignment:** Member 3 generates the exact same
+  `source_record_id` format as Member 1
+  (`healthcare-v{dataset_version}-row-{row_number:06d}`), while keeping
+  `document_id` and `chunk_id` out of `SourceRecord` and `EntityOccurrence`.
+- **Integration bridge (`multirag.entities.document_links`):**
+  - `DocumentChunkLink`: `document_id`, `chunk_id`, `chunk_index` (1-based
+    contiguous), optional `source_record_id` (required for N:1 multi-record
+    documents).
+  - `ChunkAttributeLink`: `chunk_id`, `document_id`, `source_record_id`,
+    `source_attributes: tuple[str, ...]` (ordered, deduplicated column names).
+  - `EntityDocumentIndex`: constructed directly or via
+    `build_entity_document_index(document_manifest_path, chunk_manifest_path, *, chunk_attributes_path=None, attribute_aliases=None, expected_source_record_ids=None, strict=False, encoding="utf-8-sig")`.
+    Exposes `has_attribute_mapping`, `documents_for_record()`,
+    `documents_for_occurrence()`, `chunks_for_document()`,
+    `chunks_for_attribute()`, `chunks_for_occurrence(*, require_attribute_match=False)`,
+    `attributes_for_chunk()`, `source_records_for_document()`, and
+    `source_record_for_chunk()`.
+  - `strict=True` requires `expected_source_record_ids` (exact set match
+    against manifests) and, when `chunk_attributes_path` is provided, complete
+    `chunk_id` coverage in `chunk_attributes.jsonl`.
+  - **`PATIENT` occurrences (`entity_id=None`):** Resolve via
+    `(source_record_id, source_attribute)` just like linked occurrences:
+    ```python
+    from multirag.entities import JsonlEntityStore, build_entity_document_index
+
+    store = JsonlEntityStore("data/intermediate/entities")
+    index = build_entity_document_index(
+        "data/processed/document_manifest.csv",
+        "data/processed/chunk_manifest.csv",
+        chunk_attributes_path="data/processed/chunk_attributes.jsonl",
+        expected_source_record_ids=(r.source_record_id for r in store.load_records()),
+        strict=True,
+    )
+    pat_occ = next(o for o in store.load_occurrences() if o.entity_type.value == "PATIENT")
+    # pat_occ.entity_id is None; resolves via (source_record_id, source_attribute)
+    doc_ids = index.documents_for_occurrence(pat_occ)
+    chunk_ids = index.chunks_for_occurrence(pat_occ, require_attribute_match=True)
+    ```
+- **Persistent automatic backup:**
+  ```text
+  data/intermediate/
+  ├── entities/                      # Current active generation (5 files)
+  ├── entities_backup/               # Immediately previous valid generation (auto-managed)
+
+  ```
+  Running the existing export command automatically rotates `entities_backup/`
+  as a sibling directory of `entities/` (default:
+  `<output_dir.parent>/<output_dir.name>_backup`):
+  ```powershell
+  python -m multirag.entities.cli export `
+    --input data/raw/healthcare_dataset.csv `
+    --output data/intermediate/entities/
+  ```
+  The first valid generation creates no backup. Each subsequent successful
+  export validates the existing 5-file active generation, stages a copy into a
+  sibling temp directory, promotes the new active generation, and rotates
+  `entities_backup/` so only one previous generation is retained. Staging,
+  promotion, or rotation failures roll back/preserve both `entities/` and
+  `entities_backup/` (preserving recovery artifacts if rollback itself fails).
+  `entities_backup_pre_phase5/` is historical and is never modified by
+  automatic backup.
 - **Entity persistence consumption:** Current entity outputs are persisted
   locally as UTF-8 JSONL files under `data/intermediate/entities/`
   (`source_records.jsonl`, `entity_occurrences.jsonl`,

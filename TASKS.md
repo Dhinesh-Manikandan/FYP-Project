@@ -29,24 +29,25 @@ each pull request.
    `Name` uniquely identifies a patient; document collisions and limitations.
    **Done:** no patient-ID field exists; normalized names repeat. The loader
    leaves `patient_id` unset.
-3. [ ] Confirm shared `Document`/`Chunk` schemas with Member 3. Include
+3. [x] Confirm shared `Document`/`Chunk` schemas with Member 3. Include
    `document_id`, `chunk_id`, source metadata and an optional `patient_id`
-   only if source evidence supports it. **Member 1 proposal** is documented
-   in `docs/interfaces.md`; Member 3's branch currently uses a conflicting
-   source-record ID and must align before integration.
+   only if source evidence supports it. **Done:** Member 1 and Member 3 now
+   share `healthcare-v2-row-{row_number:06d}` and `patient_id=None`, verified
+   via `build_entity_document_index(..., strict=True)`.
 4. [x] Implement loading, validation, cleaning and record-to-document
    conversion; make schema expectations configurable rather than silently
    dropping unknown columns. **Done:** known required headers are validated,
    additional columns are preserved, and raw values are retained while
    document text trims surrounding whitespace.
 5. [x] Finish verifying chunking, embeddings, FAISS indexing and baseline
-   retrieval. **Done:** field-preserving chunks, SentenceTransformer adapter,
+   retrieval. **Done:** field-preserving chunks, attribute-to-chunk provenance
+   (`chunk_record()` / `chunk_attributes.jsonl`), SentenceTransformer adapter,
    55,500-vector FAISS cosine index with persistence, BM25 and weighted
    reciprocal-rank hybrid baselines, and injected-generator RAG wrapper.
    Actual model encoding/indexing passed; a deterministic 25-row retrieval
    smoke evaluation is summarized in the README.
 6. [x] Add tests for malformed headers, missing values, stable IDs, chunk
-   metadata and retrieval over a tiny synthetic fixture.
+   metadata, attribute provenance and retrieval over a tiny synthetic fixture.
 7. [x] Document local data placement, reproducible index creation and run
    commands in the README.
 
@@ -78,9 +79,9 @@ decision must not silently become `ALLOW`.
 **Branch:** `feature/member-3-entity-accounting`
 
 1. [ ] Coordinate patient/document/entity ID contracts with Members 1 and 2.
-2. [ ] Assess whether the dataset supports record linkage; document that
+2. [x] Assess whether the dataset supports record linkage; document that
    synthetic names are not automatically unique patient identifiers.
-3. [ ] Implement entity extraction and normalization behind a replaceable
+3. [x] Implement entity extraction and normalization behind a replaceable
    interface; record confidence and provenance for links.
 4. [ ] Implement document-level and entity-level ledgers with separate,
    inspectable accounting events.
@@ -91,6 +92,12 @@ decision must not silently become `ALLOW`.
 7. [ ] Add tests for duplicate/ambiguous names, unlinked entities, cumulative
    disclosure, ledger updates and reset/persistence behavior.
 8. [ ] Document accounting semantics and limitations in the README.
+9. [x] Implement Member 1 ↔ Member 3 integration bridge (`RecordDocumentLink`,
+   `DocumentChunkLink`, `ChunkAttributeLink`, `EntityDocumentIndex`,
+   `build_entity_document_index()`, `require_attribute_match=True`).
+10. [x] Implement persistent automatic backup
+    (`data/intermediate/entities_backup/`) with rollback safety and synthetic
+    tests.
 
 **Acceptance:** the same confirmed entity referenced by multiple documents
 shares entity exposure state; ambiguous/unlinked records are not silently
@@ -119,6 +126,8 @@ approved response and ledger update are connected in the documented order.
 ## Integration checklist (project coordinator)
 
 - [x] Merge the scaffold to `main`.
+- [x] Align and document Member 1 ↔ Member 3 IDs, `chunk_attributes.jsonl`,
+      `EntityDocumentIndex`, and automatic backup contracts in `docs/`.
 - [ ] Agree and record shared IDs/contracts in `docs/`.
 - [ ] Merge Member 1's schema and baseline retrieval.
 - [ ] Merge Member 2's policy interface and Member 3's ledger interface;

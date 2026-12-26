@@ -9,7 +9,7 @@ from multirag.data.dataset import (
     iter_records,
 )
 from multirag.data.build import build_dataset
-from multirag.data.documents import chunk_document, record_to_document
+from multirag.data.documents import chunk_document, chunk_record, record_to_document
 from multirag.data.profile import profile_csv
 
 
@@ -188,4 +188,124 @@ def test_build_dataset_writes_record_mapping_and_chunk_metadata(tmp_path):
     assert chunk_entries[0]["metadata"]["source_record_id"] == (
         documents[0]["source_record_id"]
     )
+    chunk_attr_entries = [
+        json.loads(line)
+        for line in (output_dir / "chunk_attributes.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()
+    ]
+    assert report["chunk_attributes"] == str(output_dir / "chunk_attributes.jsonl")
+    assert len(chunk_attr_entries) == len(chunk_entries)
+    assert [entry["chunk_id"] for entry in chunk_attr_entries] == [
+        entry["chunk_id"] for entry in chunk_entries
+    ]
+    assert chunk_attr_entries[0]["document_id"] == documents[0]["document_id"]
+    assert chunk_attr_entries[0]["source_record_id"] == documents[0]["source_record_id"]
+    assert "Example Patient" not in json.dumps(chunk_attr_entries)
     assert report["faiss_index"] is None
+
+
+def test_chunk_record_matches_chunk_document_and_tracks_attributes():
+    record = HealthcareRecord(
+        source_record_id="healthcare-v2-row-000001",
+        source_file="synthetic.csv",
+        source_row=1,
+        fields={
+            "Name": "Synthetic One",
+            "Medical Condition": "Long Synthetic Condition Description Spanning Multiple Chunks",
+            "Medication": "SampleMed",
+            "Doctor": "SampleMed",
+            "Hospital": "",
+            "Note: A, B": "Line one\nAge: 99\n\nLine three",
+        },
+    )
+
+    for max_chars in (10, 20, 35, 64, 512):
+        expected = chunk_document(record_to_document(record), max_chars=max_chars)
+        actual = chunk_record(record, max_chars=max_chars)
+
+        assert [item.chunk for item in actual] == expected
+
+    detailed = chunk_record(record, max_chars=25)
+    # Every attribute in CSV order is present across chunks, deduplicated per chunk.
+    seen_attrs = set()
+    for item in detailed:
+        assert len(item.source_attributes) == len(set(item.source_attributes))
+        seen_attrs.update(item.source_attributes)
+    assert seen_attrs == set(record.fields.keys())
+
+    # Long Medical Condition spans more than one chunk.
+    med_cond_chunks = [
+        item.chunk.chunk_id
+        for item in detailed
+        if "Medical Condition" in item.source_attributes
+    ]
+    assert len(med_cond_chunks) >= 2
+
+    # Embedded newline content containing "Age: 99" belongs to "Note: A, B".
+    note_chunks = [
+        item for item in detailed if "Age: 99" in item.chunk.text
+    ]
+    assert len(note_chunks) == 1
+    assert "Note: A, B" in note_chunks[0].source_attributes
+    assert "Age" not in note_chunks[0].source_attributes
+
+    # Empty Hospital field still emits "Hospital: " and is tracked faithfully.
+    hosp_chunks = [
+        item for item in detailed if "Hospital: " in item.chunk.text
+    ]
+    assert len(hosp_chunks) == 1
+    assert "Hospital" in hosp_chunks[0].source_attributes
+
+
+def test_chunk_record_empty_fields_and_invalid_max_chars():
+    empty_record = HealthcareRecord(
+        source_record_id="healthcare-v2-row-000002",
+        source_file="synthetic.csv",
+        source_row=2,
+        fields={},
+    )
+    expected = chunk_document(record_to_document(empty_record), max_chars=16)
+    actual = chunk_record(empty_record, max_chars=16)
+    assert [item.chunk for item in actual] == expected
+    assert actual[0].source_attributes == ()
+
+    with pytest.raises(ValueError, match="positive"):
+        chunk_record(empty_record, max_chars=0)
+
+
+def test_build_dataset_writes_chunk_attributes_with_special_column_names(tmp_path):
+    csv_path = tmp_path / "synthetic.csv"
+    output_dir = tmp_path / "out"
+    _write_csv(
+        csv_path,
+        ["Name", "Medical Condition", "Medication", "Note: A, B"],
+        [["Synthetic Patient", "Synthetic Condition", "SampleMed", "Alpha\nBeta"]],
+    )
+
+    build_dataset(
+        csv_path,
+        output_dir,
+        chunk_size=30,
+        expected_columns=("Name", "Medical Condition", "Medication", "Note: A, B"),
+        build_index=False,
+    )
+
+    attr_lines = [
+        json.loads(line)
+        for line in (output_dir / "chunk_attributes.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(attr_lines) >= 2
+    assert all(
+        set(entry.keys())
+        == {"chunk_id", "document_id", "source_record_id", "source_attributes"}
+        for entry in attr_lines
+    )
+    all_attrs = [attr for entry in attr_lines for attr in entry["source_attributes"]]
+    assert "Note: A, B" in all_attrs
+    # Ensure no raw cell values appear in chunk_attributes.jsonl.
+    raw_text = (output_dir / "chunk_attributes.jsonl").read_text(encoding="utf-8")
+    for forbidden in ("Synthetic Patient", "Synthetic Condition", "SampleMed", "Alpha", "Beta"):
+        assert forbidden not in raw_text

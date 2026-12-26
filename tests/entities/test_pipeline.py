@@ -28,8 +28,8 @@ def test_full_pipeline_on_synthetic_fixture() -> None:
     assert diagnostics is not None
     assert len(diagnostics.exact_duplicate_groups) == 1
     assert diagnostics.exact_duplicate_groups[0].source_record_ids == (
-        "REC_000001",
-        "REC_000002",
+        "healthcare-v2-row-000001",
+        "healthcare-v2-row-000002",
     )
 
     # Zero PATIENT canonical entities and every PATIENT occurrence has entity_id=None.
@@ -41,11 +41,11 @@ def test_full_pipeline_on_synthetic_fixture() -> None:
 
     # Rows 1 & 2 share normalized patient name -> AMBIGUOUS; rows 3 & 4 -> UNLINKED.
     pat_by_rec = {o.source_record_id: o for o in patient_occs}
-    assert pat_by_rec["REC_000001"].link_status == LinkStatus.AMBIGUOUS
-    assert pat_by_rec["REC_000002"].link_status == LinkStatus.AMBIGUOUS
-    assert pat_by_rec["REC_000003"].link_status == LinkStatus.UNLINKED
-    assert pat_by_rec["REC_000004"].link_status == LinkStatus.UNLINKED
-    assert "exact duplicate" in (pat_by_rec["REC_000001"].link_notes or "")
+    assert pat_by_rec["healthcare-v2-row-000001"].link_status == LinkStatus.AMBIGUOUS
+    assert pat_by_rec["healthcare-v2-row-000002"].link_status == LinkStatus.AMBIGUOUS
+    assert pat_by_rec["healthcare-v2-row-000003"].link_status == LinkStatus.UNLINKED
+    assert pat_by_rec["healthcare-v2-row-000004"].link_status == LinkStatus.UNLINKED
+    assert "exact duplicate" in (pat_by_rec["healthcare-v2-row-000001"].link_notes or "")
 
     # Confirmed controlled-vocab vs provisional DOCTOR/HOSPITAL statuses preserved.
     for ent in result.canonical_entities:
@@ -78,3 +78,18 @@ def test_pipeline_without_diagnostics_keeps_linking_identical() -> None:
         assert a.link_status == b.link_status
         assert a.link_method == b.link_method
         assert a.link_confidence == b.link_confidence
+
+
+def test_pipeline_entity_ids_and_row_hashes_invariant_across_dataset_version() -> None:
+    res_v2 = run_entity_extraction_pipeline(FIXTURE_PATH, dataset_version="2")
+    res_v3 = run_entity_extraction_pipeline(FIXTURE_PATH, dataset_version="3")
+
+    assert res_v2.records[0].source_record_id == "healthcare-v2-row-000001"
+    assert res_v3.records[0].source_record_id == "healthcare-v3-row-000001"
+    assert [r.source_row_hash for r in res_v2.records] == [
+        r.source_row_hash for r in res_v3.records
+    ]
+    assert res_v2.canonical_entities == res_v3.canonical_entities
+    assert [o.entity_id for o in res_v2.occurrences] == [
+        o.entity_id for o in res_v3.occurrences
+    ]

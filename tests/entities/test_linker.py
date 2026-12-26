@@ -51,10 +51,10 @@ def _record(record_id: str, row_index: int, **metadata: str) -> SourceRecord:
 
 def test_controlled_vocab_types_are_confirmed_and_keep_observed_values() -> None:
     mentions = [
-        _mention("REC_000001", "Medical Condition", EntityType.DIAGNOSIS, "Arthritis", "arthritis"),
-        _mention("REC_000002", "Medical Condition", EntityType.DIAGNOSIS, "  arthritis  ", "arthritis"),
-        _mention("REC_000001", "Medication", EntityType.MEDICATION, "Aspirin", "aspirin"),
-        _mention("REC_000002", "Insurance Provider", EntityType.INSURANCE_PROVIDER, "Blue Cross", "blue cross"),
+        _mention("healthcare-v2-row-000001", "Medical Condition", EntityType.DIAGNOSIS, "Arthritis", "arthritis"),
+        _mention("healthcare-v2-row-000002", "Medical Condition", EntityType.DIAGNOSIS, "  arthritis  ", "arthritis"),
+        _mention("healthcare-v2-row-000001", "Medication", EntityType.MEDICATION, "Aspirin", "aspirin"),
+        _mention("healthcare-v2-row-000002", "Insurance Provider", EntityType.INSURANCE_PROVIDER, "Blue Cross", "blue cross"),
     ]
     occurrences, canonical = ConservativeEntityLinker().link(mentions)
 
@@ -91,7 +91,7 @@ def test_out_of_vocabulary_values_fall_back_to_provisional(
     original: str,
     normalized: str,
 ) -> None:
-    mention = _mention("REC_000001", attr, entity_type, original, normalized)
+    mention = _mention("healthcare-v2-row-000001", attr, entity_type, original, normalized)
     occurrences, canonical = ConservativeEntityLinker().link([mention])
 
     occ = occurrences[0]
@@ -107,11 +107,11 @@ def test_out_of_vocabulary_values_fall_back_to_provisional(
 
 def test_doctor_and_hospital_remain_provisional_and_preserve_titles_suffixes() -> None:
     mentions = [
-        _mention("REC_000001", "Doctor", EntityType.DOCTOR, "Dr. Example Alpha", "dr. example alpha"),
-        _mention("REC_000002", "Doctor", EntityType.DOCTOR, "Example Alpha", "example alpha"),
-        _mention("REC_000003", "Doctor", EntityType.DOCTOR, "Example Alpha Jr.", "example alpha jr."),
-        _mention("REC_000001", "Hospital", EntityType.HOSPITAL, "Example Clinic, LLC", "example clinic, llc"),
-        _mention("REC_000002", "Hospital", EntityType.HOSPITAL, "Example Clinic LLC", "example clinic llc"),
+        _mention("healthcare-v2-row-000001", "Doctor", EntityType.DOCTOR, "Dr. Example Alpha", "dr. example alpha"),
+        _mention("healthcare-v2-row-000002", "Doctor", EntityType.DOCTOR, "Example Alpha", "example alpha"),
+        _mention("healthcare-v2-row-000003", "Doctor", EntityType.DOCTOR, "Example Alpha Jr.", "example alpha jr."),
+        _mention("healthcare-v2-row-000001", "Hospital", EntityType.HOSPITAL, "Example Clinic, LLC", "example clinic, llc"),
+        _mention("healthcare-v2-row-000002", "Hospital", EntityType.HOSPITAL, "Example Clinic LLC", "example clinic llc"),
     ]
     occurrences, canonical = ConservativeEntityLinker().link(mentions)
 
@@ -125,10 +125,10 @@ def test_doctor_and_hospital_remain_provisional_and_preserve_titles_suffixes() -
 
 def test_doctor_across_multiple_hospitals_stays_single_provisional_entity() -> None:
     mentions = [
-        _mention("REC_000001", "Doctor", EntityType.DOCTOR, "Dr. Example Alpha", "dr. example alpha"),
-        _mention("REC_000001", "Hospital", EntityType.HOSPITAL, "Example Hospital One", "example hospital one"),
-        _mention("REC_000002", "Doctor", EntityType.DOCTOR, "dr. example alpha", "dr. example alpha"),
-        _mention("REC_000002", "Hospital", EntityType.HOSPITAL, "Example Hospital Two", "example hospital two"),
+        _mention("healthcare-v2-row-000001", "Doctor", EntityType.DOCTOR, "Dr. Example Alpha", "dr. example alpha"),
+        _mention("healthcare-v2-row-000001", "Hospital", EntityType.HOSPITAL, "Example Hospital One", "example hospital one"),
+        _mention("healthcare-v2-row-000002", "Doctor", EntityType.DOCTOR, "dr. example alpha", "dr. example alpha"),
+        _mention("healthcare-v2-row-000002", "Hospital", EntityType.HOSPITAL, "Example Hospital Two", "example hospital two"),
     ]
     occurrences, canonical = ConservativeEntityLinker().link(mentions)
 
@@ -152,14 +152,14 @@ def test_doctor_across_multiple_hospitals_stays_single_provisional_entity() -> N
 
 def test_patient_mentions_are_never_linked_or_given_canonical_entities() -> None:
     records = [
-        _record("REC_000001", 1, Age="30", Gender="Female", **{"Blood Type": "O+"}),
-        _record("REC_000002", 2, Age="52", Gender="Male", **{"Blood Type": "A-"}),
-        _record("REC_000003", 3, Age="40", Gender="Female", **{"Blood Type": "B+"}),
+        _record("healthcare-v2-row-000001", 1, Age="30", Gender="Female", **{"Blood Type": "O+"}),
+        _record("healthcare-v2-row-000002", 2, Age="52", Gender="Male", **{"Blood Type": "A-"}),
+        _record("healthcare-v2-row-000003", 3, Age="40", Gender="Female", **{"Blood Type": "B+"}),
     ]
     mentions = [
-        _mention("REC_000001", "Name", EntityType.PATIENT, "sYnThEtIc OnE", "synthetic one"),
-        _mention("REC_000002", "Name", EntityType.PATIENT, "Synthetic One", "synthetic one"),
-        _mention("REC_000003", "Name", EntityType.PATIENT, "Synthetic Unique", "synthetic unique"),
+        _mention("healthcare-v2-row-000001", "Name", EntityType.PATIENT, "sYnThEtIc OnE", "synthetic one"),
+        _mention("healthcare-v2-row-000002", "Name", EntityType.PATIENT, "Synthetic One", "synthetic one"),
+        _mention("healthcare-v2-row-000003", "Name", EntityType.PATIENT, "Synthetic Unique", "synthetic unique"),
     ]
     occurrences, canonical = ConservativeEntityLinker().link(mentions, records=records)
 
@@ -181,9 +181,9 @@ def test_patient_mentions_are_never_linked_or_given_canonical_entities() -> None
 
 def test_cross_type_same_normalized_string_never_collides() -> None:
     mentions = [
-        _mention("REC_000001", "Name", EntityType.PATIENT, "Example Name", "example name"),
-        _mention("REC_000001", "Doctor", EntityType.DOCTOR, "Example Name", "example name"),
-        _mention("REC_000001", "Hospital", EntityType.HOSPITAL, "Example Name", "example name"),
+        _mention("healthcare-v2-row-000001", "Name", EntityType.PATIENT, "Example Name", "example name"),
+        _mention("healthcare-v2-row-000001", "Doctor", EntityType.DOCTOR, "Example Name", "example name"),
+        _mention("healthcare-v2-row-000001", "Hospital", EntityType.HOSPITAL, "Example Name", "example name"),
     ]
     occurrences, canonical = ConservativeEntityLinker().link(mentions)
 
@@ -196,9 +196,9 @@ def test_cross_type_same_normalized_string_never_collides() -> None:
 
 
 def test_canonical_entity_ids_are_order_independent() -> None:
-    m1 = _mention("REC_000001", "Medical Condition", EntityType.DIAGNOSIS, "Diabetes", "diabetes")
-    m2 = _mention("REC_000002", "Doctor", EntityType.DOCTOR, "Dr. Alpha", "dr. alpha")
-    m3 = _mention("REC_000003", "Hospital", EntityType.HOSPITAL, "Clinic One", "clinic one")
+    m1 = _mention("healthcare-v2-row-000001", "Medical Condition", EntityType.DIAGNOSIS, "Diabetes", "diabetes")
+    m2 = _mention("healthcare-v2-row-000002", "Doctor", EntityType.DOCTOR, "Dr. Alpha", "dr. alpha")
+    m3 = _mention("healthcare-v2-row-000003", "Hospital", EntityType.HOSPITAL, "Clinic One", "clinic one")
 
     _, canonical_fwd = ConservativeEntityLinker().link([m1, m2, m3])
     _, canonical_rev = ConservativeEntityLinker().link([m3, m2, m1])
@@ -207,8 +207,8 @@ def test_canonical_entity_ids_are_order_independent() -> None:
 
 def test_occurrence_count_vs_source_record_count_for_multi_mention_record() -> None:
     mentions = [
-        _mention("REC_000001", "Medical Condition", EntityType.DIAGNOSIS, "Asthma", "asthma", mention_index=0),
-        _mention("REC_000001", "Medical Condition", EntityType.DIAGNOSIS, "asthma", "asthma", mention_index=1),
+        _mention("healthcare-v2-row-000001", "Medical Condition", EntityType.DIAGNOSIS, "Asthma", "asthma", mention_index=0),
+        _mention("healthcare-v2-row-000001", "Medical Condition", EntityType.DIAGNOSIS, "asthma", "asthma", mention_index=1),
     ]
     _, canonical = ConservativeEntityLinker().link(mentions)
 
@@ -224,6 +224,6 @@ def test_hash_collision_guard_error_propagates_from_linker() -> None:
     guard.register(existing_id, ("DIAGNOSIS", "other-value"))
 
     linker = ConservativeEntityLinker(id_guard=guard)
-    mention = _mention("REC_000001", "Medical Condition", EntityType.DIAGNOSIS, "Asthma", "asthma")
+    mention = _mention("healthcare-v2-row-000001", "Medical Condition", EntityType.DIAGNOSIS, "Asthma", "asthma")
     with pytest.raises(ValueError, match="collision"):
         linker.link([mention])

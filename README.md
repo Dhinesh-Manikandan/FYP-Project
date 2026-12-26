@@ -75,8 +75,12 @@ attribution in project documentation.
 ```text
 FYP-Project/
 ├── data/
-│   ├── raw/                 # Local input data; ignored by Git
-│   └── processed/           # Generated outputs; ignored by Git
+│   ├── raw/                             # Local input data; ignored by Git
+│   ├── processed/                       # Generated Member 1 outputs; ignored by Git
+│   └── intermediate/                    # Generated Member 3 outputs; ignored by Git
+│       ├── entities/                    # Current active generation (5 files)
+│       ├── entities_backup/             # Immediately previous valid generation (auto-managed)
+│       
 ├── docs/                    # Shared interfaces and design decisions
 ├── src/multirag/
 │   ├── accounting/          # Document and entity exposure ledgers (Member 3)
@@ -139,9 +143,12 @@ py -m multirag.data.build --build-index
 
 This writes `document_manifest.csv` (the complete
 `source_record_id -> document_id` mapping), `chunk_manifest.csv`,
-`document_chunks.jsonl`, `healthcare.faiss` and `healthcare.faiss.json` under
+`document_chunks.jsonl`, `chunk_attributes.jsonl` (column-level
+attribute-to-chunk provenance mapping; IDs and column names only, no cell
+values), `healthcare.faiss` and `healthcare.faiss.json` under
 `data/processed/`. All are Git-ignored. The JSONL and FAISS metadata include
-the full synthetic record text; do not commit them.
+the full synthetic record text; do not commit them. (When `--build-index` is
+omitted, only the four manifest/JSONL files are written.)
 
 ```python
 from multirag.data.dataset import iter_records
@@ -212,7 +219,16 @@ Member 3 implements a standalone, rule-based entity pipeline under
    linking decisions.
 5. **JSONL persistence & CLI (`storage.py`, `cli.py`):** Writes outputs
    atomically to local UTF-8 JSONL files plus an aggregate-only `manifest.json`
-   behind the `EntityStore` protocol.
+   behind the `EntityStore` protocol, with automatic single-generation
+   persistent backup rotation into `data/intermediate/entities_backup/`.
+6. **Member 1 integration bridge (`document_links.py`):** Validates and joins
+   Member 1's `document_manifest.csv`, `chunk_manifest.csv`, and optional
+   `chunk_attributes.jsonl` in memory via `EntityDocumentIndex` and
+   `build_entity_document_index()` (including `chunks_for_occurrence()` with
+   optional `require_attribute_match=True`). Resolves entity occurrences
+   (including `PATIENT` occurrences with `entity_id=None`) to ordered
+   `document_id` and `chunk_id` values without altering either pipeline's
+   schemas. See [docs/interfaces.md](docs/interfaces.md).
 
 Full schema, ID-generation, and normalization details are in
 [docs/entity-schema.md](docs/entity-schema.md); cross-member handoff contracts
@@ -270,6 +286,7 @@ If your CSV is stored elsewhere, replace `--input` with that file's local path
 
 - `--output <dir>` — destination directory (default: `data/intermediate/entities`).
 - `--encoding <name>` — CSV input encoding (default: `utf-8-sig`).
+- `--dataset-version <ver>` — version embedded in `source_record_id` (default: `2`).
 - `--no-diagnostics` — omit standalone duplicate/near-duplicate advisory notes.
 
 The CLI prints aggregate statistics only (no individual healthcare records or
@@ -279,12 +296,47 @@ CSVs, or export errors.
 ### Output directory and files
 
 ```text
-data/intermediate/entities/
-├── source_records.jsonl      # One SourceRecord per CSV row (metadata + source_row_hash)
-├── entity_occurrences.jsonl  # One EntityOccurrence per extracted mention (with link metadata)
-├── canonical_entities.jsonl  # CONFIRMED and PROVISIONAL CanonicalEntity entries (no PATIENT)
-├── skipped_fields.jsonl      # Audit log of missing/empty/invalid entity cells
-└── manifest.json             # Schema version, source filename, timestamp, and aggregate counts
+data/intermediate/
+├── entities/                      # Current active generation
+│   ├── source_records.jsonl       # One SourceRecord per CSV row (metadata + source_row_hash)
+│   ├── entity_occurrences.jsonl   # One EntityOccurrence per extracted mention (with link metadata)
+│   ├── canonical_entities.jsonl   # CONFIRMED and PROVISIONAL CanonicalEntity entries (no PATIENT)
+│   ├── skipped_fields.jsonl       # Audit log of missing/empty/invalid entity cells
+│   └── manifest.json              # Schema version, source filename, timestamp, and aggregate counts
+├── entities_backup/               # Immediately previous valid generation (auto-managed)
+
+```
+
+Persistent automatic backup runs inside `export` (`JsonlEntityStore.save()`):
+the first generation creates no backup, each subsequent successful export
+rotates the immediately previous valid generation into `entities_backup/`
+(retaining only one previous generation), and failures during staging,
+promotion, or rotation roll back/preserve both `entities/` and
+`entities_backup/`. `entities_backup_pre_phase5/` is historical and is never
+modified by automatic backup. See
+[docs/interfaces.md](docs/interfaces.md#integration-constraints) for full
+details.
+
+### Integration validation with Member 1 outputs
+
+```powershell
+python -c "
+from multirag.entities import JsonlEntityStore, build_entity_document_index
+
+store = JsonlEntityStore('data/intermediate/entities')
+records = store.load_records()
+occurrences = store.load_occurrences()
+index = build_entity_document_index(
+    'data/processed/document_manifest.csv',
+    'data/processed/chunk_manifest.csv',
+    chunk_attributes_path='data/processed/chunk_attributes.jsonl',
+    expected_source_record_ids=(r.source_record_id for r in records),
+    strict=True,
+)
+sample_pat = next(o for o in occurrences if o.entity_type.value == 'PATIENT')
+print('records:', len(index.source_record_ids), 'documents:', len(index.document_ids), 'chunks:', len(index.chunk_ids))
+print('sample_patient_chunks:', len(index.chunks_for_occurrence(sample_pat, require_attribute_match=True)))
+"
 ```
 
 JSONL is the current persistence format. Downstream modules and developers can
@@ -355,6 +407,7 @@ attribution and license notices if code is adapted.
 | 2026-12-24 | Inspected Kaggle dataset v2; added schema-checked loading, record documents/chunks, aggregate profiling, BM25 and FAISS-backed baseline retrieval. |
 | 2026-12-25 | Added full source-record/document and chunk manifests, built the 55,500-vector FAISS index, and measured BM25/dense/hybrid smoke retrieval. |
 | 2026-12-25 | Implemented entity extraction, normalization, conservative linking, duplicate diagnostics, atomic JSONL storage, CLI export, and synthetic tests; updated README, interfaces, and entity schema docs. |
+| 2026-12-26 | Added `chunk_attributes.jsonl` attribute-to-chunk provenance, `EntityDocumentIndex` integration bridge, and persistent automatic backup (`data/intermediate/entities_backup/`); incrementally synchronized docs. |
 
 Update this log and the relevant sections whenever project structure,
 dependencies, interfaces, setup commands or behavior change.

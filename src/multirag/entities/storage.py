@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,6 +47,14 @@ CANONICAL_ENTITIES_FILENAME = "canonical_entities.jsonl"
 SKIPPED_FIELDS_FILENAME = "skipped_fields.jsonl"
 MANIFEST_FILENAME = "manifest.json"
 
+GENERATION_FILENAMES: tuple[str, ...] = (
+    SOURCE_RECORDS_FILENAME,
+    ENTITY_OCCURRENCES_FILENAME,
+    CANONICAL_ENTITIES_FILENAME,
+    SKIPPED_FIELDS_FILENAME,
+    MANIFEST_FILENAME,
+)
+
 JSONL_FILENAMES: Mapping[str, str] = MappingProxyType(
     {
         "records": SOURCE_RECORDS_FILENAME,
@@ -55,6 +65,36 @@ JSONL_FILENAMES: Mapping[str, str] = MappingProxyType(
 )
 
 _T = TypeVar("_T")
+
+
+class _BackupRotationRollbackError(RuntimeError):
+    """Internal error raised when backup rotation and its rollback both fail."""
+
+    def __init__(
+        self,
+        *,
+        rotation_error: OSError,
+        restore_error: OSError,
+        old_backup_dir: Path,
+        staged_backup_dir: Path,
+    ) -> None:
+        super().__init__(str(rotation_error))
+        self.rotation_error = rotation_error
+        self.restore_error = restore_error
+        self.old_backup_dir = old_backup_dir
+        self.staged_backup_dir = staged_backup_dir
+
+
+def _default_backup_dir(output_dir: Path) -> Path:
+    """Return the sibling ``<name>_backup`` directory next to ``output_dir``."""
+    if output_dir.name:
+        return output_dir.parent / f"{output_dir.name}_backup"
+    resolved = output_dir.resolve()
+    if not resolved.name:
+        raise ValueError(
+            f"Cannot derive a sibling backup directory for root path: {output_dir}"
+        )
+    return resolved.parent / f"{resolved.name}_backup"
 
 
 def _require_keys(
@@ -460,19 +500,47 @@ class EntityStore(Protocol):
 
 
 class JsonlEntityStore:
-    """UTF-8 JSONL persistence backend with atomic file replacement.
+    """UTF-8 JSONL persistence backend with backup-and-rollback replacement.
 
-    On ``save()``, all four JSONL files and ``manifest.json`` are written to
+    On ``save()``, all four JSONL files and ``manifest.json`` are staged to
     temporary files inside ``output_dir`` and flushed before any destination
-    file is replaced. If staging fails, no destination files are modified and
-    temporary files are cleaned up. During replacement, any prior
-    ``manifest.json`` is removed before replacing JSONL targets and the new
-    ``manifest.json`` is moved into place **last**, preventing a manifest from
-    falsely certifying a partial export.
+    file is modified. Existing target files are then copied to ephemeral backup
+    files inside ``output_dir`` for rollback. When ``output_dir`` already holds
+    a valid generation (all five files present, parseable, and matching
+    ``manifest.json``), those five files are also copied and validated in a
+    temporary sibling staging directory and rotated into ``backup_dir``
+    (defaulting to the sibling ``<output_dir.name>_backup`` directory, e.g.
+    ``data/intermediate/entities_backup/``). Only the single immediately
+    previous valid generation is retained.
+
+    If any ``os.replace()`` fails during active-generation promotion, replaced
+    files are restored from ephemeral backups (and newly created first-time
+    outputs are removed) while the existing persistent backup remains untouched.
+    If backup rotation fails after promotion, the previous persistent backup
+    (if moved) and the previous active generation are both restored. If any
+    rollback itself fails, remaining backup files/directories are preserved for
+    manual recovery and all errors are reported.
     """
 
-    def __init__(self, output_dir: str | Path) -> None:
+    def __init__(
+        self,
+        output_dir: str | Path,
+        *,
+        backup_dir: str | Path | None = None,
+    ) -> None:
         self.output_dir = Path(output_dir)
+        self.backup_dir = (
+            _default_backup_dir(self.output_dir)
+            if backup_dir is None
+            else Path(backup_dir)
+        )
+        resolved_output = self.output_dir.resolve()
+        resolved_backup = self.backup_dir.resolve()
+        if resolved_backup == resolved_output or resolved_output in resolved_backup.parents:
+            raise ValueError(
+                "Backup directory must be outside output_dir "
+                f"(got output_dir={self.output_dir}, backup_dir={self.backup_dir})."
+            )
 
     @property
     def records_path(self) -> Path:
@@ -535,18 +603,39 @@ class JsonlEntityStore:
             raise
         return tmp_path
 
-    def save(
+    def _create_backup(self, target_path: Path) -> Path:
+        fd, bak_name = tempfile.mkstemp(
+            dir=self.output_dir,
+            prefix=f".{target_path.name}.",
+            suffix=".bak",
+        )
+        os.close(fd)
+        bak_path = Path(bak_name)
+        try:
+            shutil.copy2(target_path, bak_path)
+        except Exception:
+            bak_path.unlink(missing_ok=True)
+            raise
+        return bak_path
+
+    def _backup_existing_files(self, targets: Sequence[Path]) -> dict[Path, Path]:
+        backups: dict[Path, Path] = {}
+        try:
+            for target_path in targets:
+                if target_path.exists():
+                    backups[target_path] = self._create_backup(target_path)
+        except Exception:
+            for bak_path in backups.values():
+                bak_path.unlink(missing_ok=True)
+            raise
+        return backups
+
+    def _stage_outputs(
         self,
         result: ExtractionResult,
-        *,
-        source_file: str | None = None,
-    ) -> StorageManifest:
-        """Atomically save all four JSONL files and ``manifest.json``."""
-        manifest = StorageManifest.from_result(result, source_file=source_file)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-
+        manifest: StorageManifest,
+    ) -> list[tuple[Path, Path]]:
         staged_pairs: list[tuple[Path, Path]] = []
-        manifest_tmp: Path | None = None
         try:
             staged_pairs.append(
                 (self._stage_jsonl(self.records_path, result.records), self.records_path)
@@ -571,20 +660,308 @@ class JsonlEntityStore:
                     self.skipped_fields_path,
                 )
             )
-            manifest_tmp = self._stage_json(self.manifest_path, manifest.to_dict())
+            staged_pairs.append(
+                (self._stage_json(self.manifest_path, manifest.to_dict()), self.manifest_path)
+            )
+        except Exception:
+            for tmp_path, _ in staged_pairs:
+                tmp_path.unlink(missing_ok=True)
+            raise
+        return staged_pairs
 
-            # Remove any stale manifest immediately before swapping data files so
-            # an interruption mid-swap cannot leave a manifest claiming success.
-            self.manifest_path.unlink(missing_ok=True)
+    def _restore_after_failure(
+        self,
+        replaced_targets: Sequence[Path],
+        manifest_unlinked: bool,
+        backups: Mapping[Path, Path],
+    ) -> tuple[list[str], set[Path]]:
+        rollback_errors: list[str] = []
+        preserved_backups: set[Path] = set()
+        data_restore_failed = False
+
+        # Restore or remove data files first (never restore manifest over mixed data).
+        for target_path in reversed(replaced_targets):
+            if target_path == self.manifest_path:
+                continue
+            bak_path = backups.get(target_path)
+            if bak_path is not None:
+                try:
+                    os.replace(bak_path, target_path)
+                except OSError as exc:
+                    data_restore_failed = True
+                    preserved_backups.add(bak_path)
+                    rollback_errors.append(
+                        f"failed to restore {target_path.name}: {exc}"
+                    )
+            else:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    data_restore_failed = True
+                    rollback_errors.append(
+                        f"failed to remove partial {target_path.name}: {exc}"
+                    )
+
+        manifest_bak = backups.get(self.manifest_path)
+        if manifest_bak is not None and (
+            manifest_unlinked or self.manifest_path in replaced_targets
+        ):
+            if data_restore_failed:
+                # Keep manifest absent and preserve its backup for manual recovery.
+                preserved_backups.add(manifest_bak)
+                rollback_errors.append(
+                    f"skipped restoring {self.manifest_path.name} because data file "
+                    "rollback failed; backup preserved for manual recovery"
+                )
+            else:
+                try:
+                    os.replace(manifest_bak, self.manifest_path)
+                except OSError as exc:
+                    preserved_backups.add(manifest_bak)
+                    rollback_errors.append(
+                        f"failed to restore {self.manifest_path.name}: {exc}"
+                    )
+        elif self.manifest_path in replaced_targets:
+            try:
+                self.manifest_path.unlink(missing_ok=True)
+            except OSError as exc:
+                rollback_errors.append(
+                    f"failed to remove partial {self.manifest_path.name}: {exc}"
+                )
+
+        # Preserve unused backups only when rollback failed so manual recovery is possible.
+        if rollback_errors:
+            for target_path, bak_path in backups.items():
+                if bak_path.exists():
+                    preserved_backups.add(bak_path)
+
+        return rollback_errors, preserved_backups
+
+    def _validate_generation_dir(self, directory: Path) -> bool:
+        """Return True only when all 5 generation files exist, parse, and match manifest."""
+        if not directory.is_dir():
+            return False
+        for filename in GENERATION_FILENAMES:
+            if not (directory / filename).is_file():
+                return False
+        try:
+            manifest = self._load_manifest_from(directory / MANIFEST_FILENAME)
+        except (OSError, ValueError):
+            return False
+
+        checks = (
+            (SOURCE_RECORDS_FILENAME, manifest.total_source_records),
+            (ENTITY_OCCURRENCES_FILENAME, manifest.total_entity_occurrences),
+            (CANONICAL_ENTITIES_FILENAME, manifest.total_canonical_entities),
+            (SKIPPED_FIELDS_FILENAME, manifest.total_skipped_fields),
+        )
+        for filename, expected_count in checks:
+            path = directory / filename
+            actual_count = 0
+            try:
+                with path.open("r", encoding="utf-8") as handle:
+                    for line in handle:
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        parsed = json.loads(stripped)
+                        if not isinstance(parsed, Mapping):
+                            return False
+                        actual_count += 1
+            except (OSError, ValueError):
+                return False
+            if actual_count != expected_count:
+                return False
+        return True
+
+    def _stage_persistent_backup(self, backups: Mapping[Path, Path]) -> Path:
+        """Copy the 5 validated ephemeral backup files into a sibling staging dir."""
+        if self.backup_dir.exists() and not self.backup_dir.is_dir():
+            raise NotADirectoryError(
+                f"Backup path exists and is not a directory: {self.backup_dir}"
+            )
+        backup_parent = self.backup_dir.parent
+        backup_parent.mkdir(parents=True, exist_ok=True)
+        staged_backup_dir = Path(
+            tempfile.mkdtemp(
+                dir=backup_parent,
+                prefix=f".{self.backup_dir.name}.",
+                suffix=".tmp",
+            )
+        )
+        try:
+            for filename in GENERATION_FILENAMES:
+                src_path = backups[self.output_dir / filename]
+                dst_path = staged_backup_dir / filename
+                shutil.copy2(src_path, dst_path)
+                with dst_path.open("r+b") as handle:
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            if not self._validate_generation_dir(staged_backup_dir):
+                raise ValueError(
+                    "Staged persistent backup failed integrity validation."
+                )
+        except Exception:
+            shutil.rmtree(staged_backup_dir, ignore_errors=True)
+            raise
+        return staged_backup_dir
+
+    def _rotate_persistent_backup(self, staged_backup_dir: Path) -> Path | None:
+        """Promote ``staged_backup_dir`` to ``self.backup_dir`` safely.
+
+        Returns the displaced previous backup directory path (if one existed)
+        so the caller deletes it only after promotion succeeds.
+        """
+        old_backup_dir: Path | None = None
+        if self.backup_dir.exists():
+            if not self.backup_dir.is_dir():
+                raise NotADirectoryError(
+                    f"Backup path exists and is not a directory: {self.backup_dir}"
+                )
+            candidate = (
+                self.backup_dir.parent
+                / f".{self.backup_dir.name}.{uuid.uuid4().hex}.old"
+            )
+            os.replace(self.backup_dir, candidate)
+            old_backup_dir = candidate
+
+        try:
+            os.replace(staged_backup_dir, self.backup_dir)
+        except OSError as exc:
+            if old_backup_dir is not None:
+                try:
+                    os.replace(old_backup_dir, self.backup_dir)
+                except OSError as restore_exc:
+                    raise _BackupRotationRollbackError(
+                        rotation_error=exc,
+                        restore_error=restore_exc,
+                        old_backup_dir=old_backup_dir,
+                        staged_backup_dir=staged_backup_dir,
+                    ) from exc
+            raise
+
+        return old_backup_dir
+
+    def save(
+        self,
+        result: ExtractionResult,
+        *,
+        source_file: str | None = None,
+    ) -> StorageManifest:
+        """Save all four JSONL files and ``manifest.json`` with backup and rollback safety."""
+        manifest = StorageManifest.from_result(result, source_file=source_file)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        staged_pairs = self._stage_outputs(result, manifest)
+        targets = tuple(target_path for _, target_path in staged_pairs)
+        has_valid_active = self._validate_generation_dir(self.output_dir)
+
+        backups: dict[Path, Path] = {}
+        staged_backup_dir: Path | None = None
+        try:
+            backups = self._backup_existing_files(targets)
+            if has_valid_active:
+                if not all(target in backups for target in targets):
+                    raise OSError(
+                        "Active generation changed while preparing ephemeral backups; "
+                        "aborting promotion."
+                    )
+                staged_backup_dir = self._stage_persistent_backup(backups)
+        except Exception:
+            if staged_backup_dir is not None:
+                shutil.rmtree(staged_backup_dir, ignore_errors=True)
+            for bak_path in backups.values():
+                bak_path.unlink(missing_ok=True)
+            for tmp_path, _ in staged_pairs:
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+        replaced_targets: list[Path] = []
+        manifest_unlinked = False
+        preserved_backups: set[Path] = set()
+        old_backup_dir: Path | None = None
+        preserve_staged_backup = False
+        preserve_old_backup = False
+
+        try:
+            # Remove stale manifest immediately before swapping data files so an
+            # interruption mid-swap cannot leave a manifest certifying mixed data.
+            if self.manifest_path.exists():
+                self.manifest_path.unlink()
+                manifest_unlinked = True
             for tmp_path, target_path in staged_pairs:
                 os.replace(tmp_path, target_path)
-            os.replace(manifest_tmp, self.manifest_path)
-            manifest_tmp = None
+                replaced_targets.append(target_path)
+        except OSError as replace_exc:
+            rollback_errors, preserved_backups = self._restore_after_failure(
+                replaced_targets=replaced_targets,
+                manifest_unlinked=manifest_unlinked,
+                backups=backups,
+            )
+            if rollback_errors:
+                raise RuntimeError(
+                    f"Save failed ({replace_exc}) and rollback encountered errors: "
+                    + "; ".join(rollback_errors)
+                    + ". Remaining backup files were preserved for manual recovery."
+                ) from replace_exc
+            raise
+        else:
+            if staged_backup_dir is not None:
+                try:
+                    old_backup_dir = self._rotate_persistent_backup(staged_backup_dir)
+                    staged_backup_dir = None
+                except _BackupRotationRollbackError as rot_exc:
+                    preserve_staged_backup = True
+                    preserve_old_backup = True
+                    staged_backup_dir = rot_exc.staged_backup_dir
+                    old_backup_dir = rot_exc.old_backup_dir
+                    rollback_errors, preserved_backups = self._restore_after_failure(
+                        replaced_targets=replaced_targets,
+                        manifest_unlinked=manifest_unlinked,
+                        backups=backups,
+                    )
+                    all_errors = [
+                        "failed to restore previous persistent backup: "
+                        f"{rot_exc.restore_error}"
+                    ] + rollback_errors
+                    raise RuntimeError(
+                        f"Backup rotation failed ({rot_exc.rotation_error}) and rollback "
+                        "encountered errors: "
+                        + "; ".join(all_errors)
+                        + ". Remaining backup files and directories were preserved "
+                        "for manual recovery."
+                    ) from rot_exc.rotation_error
+                except OSError as rot_exc:
+                    rollback_errors, preserved_backups = self._restore_after_failure(
+                        replaced_targets=replaced_targets,
+                        manifest_unlinked=manifest_unlinked,
+                        backups=backups,
+                    )
+                    if rollback_errors:
+                        raise RuntimeError(
+                            f"Backup rotation failed ({rot_exc}) and active generation "
+                            "rollback encountered errors: "
+                            + "; ".join(rollback_errors)
+                            + ". Remaining backup files were preserved for manual recovery."
+                        ) from rot_exc
+                    raise
         finally:
             for tmp_path, _ in staged_pairs:
                 tmp_path.unlink(missing_ok=True)
-            if manifest_tmp is not None:
-                manifest_tmp.unlink(missing_ok=True)
+            for bak_path in backups.values():
+                if bak_path not in preserved_backups:
+                    bak_path.unlink(missing_ok=True)
+            if staged_backup_dir is not None and not preserve_staged_backup:
+                shutil.rmtree(staged_backup_dir, ignore_errors=True)
+
+        if old_backup_dir is not None and not preserve_old_backup:
+            try:
+                shutil.rmtree(old_backup_dir)
+            except OSError as cleanup_exc:
+                raise RuntimeError(
+                    "Export and persistent backup rotation succeeded, but failed to "
+                    f"remove superseded backup directory {old_backup_dir}: {cleanup_exc}"
+                ) from cleanup_exc
 
         return manifest
 
@@ -629,28 +1006,58 @@ class JsonlEntityStore:
         """Load persisted ``SkippedField`` entries from ``skipped_fields.jsonl``."""
         return self._load_jsonl(self.skipped_fields_path, _deserialize_skipped_field)
 
-    def load_manifest(self) -> StorageManifest:
-        """Load and validate ``manifest.json``."""
-        if not self.manifest_path.exists():
-            raise FileNotFoundError(f"Manifest file not found: {self.manifest_path.name}.")
-        with self.manifest_path.open("r", encoding="utf-8") as handle:
+    def _load_manifest_from(self, path: Path) -> StorageManifest:
+        if not path.exists():
+            raise FileNotFoundError(f"Manifest file not found: {path.name}.")
+        with path.open("r", encoding="utf-8") as handle:
             try:
                 parsed = json.load(handle)
             except json.JSONDecodeError as exc:
                 raise ValueError(
-                    f"Invalid JSON in {self.manifest_path.name}: {exc.msg}."
+                    f"Invalid JSON in {path.name}: {exc.msg}."
                 ) from exc
         if not isinstance(parsed, Mapping):
-            raise ValueError(f"Expected JSON object in {self.manifest_path.name}.")
-        return StorageManifest.from_dict(parsed, context=self.manifest_path.name)
+            raise ValueError(f"Expected JSON object in {path.name}.")
+        return StorageManifest.from_dict(parsed, context=path.name)
+
+    def load_manifest(self) -> StorageManifest:
+        """Load and validate ``manifest.json``."""
+        return self._load_manifest_from(self.manifest_path)
 
     def load_result(self) -> ExtractionResult:
-        """Load the full ``ExtractionResult`` from the JSONL directory."""
+        """Load the full ``ExtractionResult`` and verify counts against ``manifest.json``."""
         manifest = self.load_manifest()
+        records = self.load_records()
+        occurrences = self.load_occurrences()
+        canonical_entities = self.load_canonical_entities()
+        skipped_fields = self.load_skipped_fields()
+
+        expected_counts = (
+            ("source_records", manifest.total_source_records, len(records)),
+            ("entity_occurrences", manifest.total_entity_occurrences, len(occurrences)),
+            (
+                "canonical_entities",
+                manifest.total_canonical_entities,
+                len(canonical_entities),
+            ),
+            ("skipped_fields", manifest.total_skipped_fields, len(skipped_fields)),
+        )
+        mismatches = [
+            f"{name}: expected {expected}, found {actual}"
+            for name, expected, actual in expected_counts
+            if actual != expected
+        ]
+        if mismatches:
+            raise ValueError(
+                f"Manifest count mismatch in {self.manifest_path.name}: "
+                + "; ".join(mismatches)
+                + "."
+            )
+
         return ExtractionResult(
             schema_version=manifest.schema_version,
-            records=self.load_records(),
-            occurrences=self.load_occurrences(),
-            canonical_entities=self.load_canonical_entities(),
-            skipped_fields=self.load_skipped_fields(),
+            records=records,
+            occurrences=occurrences,
+            canonical_entities=canonical_entities,
+            skipped_fields=skipped_fields,
         )

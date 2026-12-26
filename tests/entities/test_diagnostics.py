@@ -41,32 +41,32 @@ def _make_record(
 
 
 def test_detects_exact_duplicates_and_age_perturbed_near_duplicates_separately() -> None:
-    r1, m1 = _make_record("REC_000001", 1, age="30")
-    r2, m2 = _make_record("REC_000002", 2, age="30")  # Exact duplicate of r1
-    r3, m3 = _make_record("REC_000003", 3, age="32")  # Near-duplicate (Age diff 2)
-    r4, m4 = _make_record("REC_000004", 4, age="30", billing="999.99")  # Unrelated billing
+    r1, m1 = _make_record("healthcare-v2-row-000001", 1, age="30")
+    r2, m2 = _make_record("healthcare-v2-row-000002", 2, age="30")  # Exact duplicate of r1
+    r3, m3 = _make_record("healthcare-v2-row-000003", 3, age="32")  # Near-duplicate (Age diff 2)
+    r4, m4 = _make_record("healthcare-v2-row-000004", 4, age="30", billing="999.99")  # Unrelated billing
 
     diag = find_duplicate_diagnostics([r1, r2, r3, r4], [m1, m2, m3, m4])
 
     assert len(diag.exact_duplicate_groups) == 1
     assert diag.exact_duplicate_groups[0].source_record_ids == (
-        "REC_000001",
-        "REC_000002",
+        "healthcare-v2-row-000001",
+        "healthcare-v2-row-000002",
     )
     assert len(diag.near_duplicate_groups) == 1
     near = diag.near_duplicate_groups[0]
-    assert near.source_record_ids == ("REC_000001", "REC_000002", "REC_000003")
+    assert near.source_record_ids == ("healthcare-v2-row-000001", "healthcare-v2-row-000002", "healthcare-v2-row-000003")
     assert near.age_spread == 2
     assert near.non_numeric_age_difference is False
 
     # Diagnostic notes are advisory and non-committal.
-    assert any("unconfirmed" in n for n in diag.record_notes["REC_000003"])
-    assert "REC_000004" not in diag.record_notes
+    assert any("unconfirmed" in n for n in diag.record_notes["healthcare-v2-row-000003"])
+    assert "healthcare-v2-row-000004" not in diag.record_notes
 
 
 def test_handles_non_numeric_age_difference_safely() -> None:
-    r1, m1 = _make_record("REC_000001", 1, age="30")
-    r2, m2 = _make_record("REC_000002", 2, age="thirty")
+    r1, m1 = _make_record("healthcare-v2-row-000001", 1, age="30")
+    r2, m2 = _make_record("healthcare-v2-row-000002", 2, age="thirty")
 
     diag = find_duplicate_diagnostics([r1, r2], [m1, m2])
     assert len(diag.near_duplicate_groups) == 1
@@ -75,8 +75,8 @@ def test_handles_non_numeric_age_difference_safely() -> None:
 
 
 def test_diagnostics_never_alter_linking_decisions() -> None:
-    r1, m1 = _make_record("REC_000001", 1, age="30")
-    r2, m2 = _make_record("REC_000002", 2, age="33")
+    r1, m1 = _make_record("healthcare-v2-row-000001", 1, age="30")
+    r2, m2 = _make_record("healthcare-v2-row-000002", 2, age="33")
     diag = find_duplicate_diagnostics([r1, r2], [m1, m2])
 
     linker = ConservativeEntityLinker()

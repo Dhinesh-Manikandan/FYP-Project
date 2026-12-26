@@ -15,6 +15,7 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 data/intermediate/entities/
+data/intermediate/*
 artifacts/
 *.faiss
 *.index

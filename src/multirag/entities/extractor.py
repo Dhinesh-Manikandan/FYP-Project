@@ -25,6 +25,7 @@ from types import MappingProxyType
 from typing import Mapping, Protocol, Sequence
 
 from .schema import (
+    DEFAULT_DATASET_VERSION,
     EntityType,
     IdCollisionGuard,
     RawEntityMention,
@@ -108,7 +109,12 @@ class ColumnRuleEntityExtractor:
         invalid_placeholders: frozenset[str] | None = None,
         strict_metadata_columns: bool = True,
         allow_extra_columns: bool = True,
+        dataset_version: str = DEFAULT_DATASET_VERSION,
     ) -> None:
+        if not isinstance(dataset_version, str) or not dataset_version.strip():
+            raise ValueError(
+                f"dataset_version must be a non-empty string, got {dataset_version!r}."
+            )
         self.entity_columns: Mapping[str, EntityType] = MappingProxyType(
             dict(DEFAULT_ENTITY_COLUMNS if entity_columns is None else entity_columns)
         )
@@ -131,22 +137,29 @@ class ColumnRuleEntityExtractor:
         )
         self.strict_metadata_columns = strict_metadata_columns
         self.allow_extra_columns = allow_extra_columns
+        self.dataset_version = dataset_version
 
-    def validate_header(self, header: Sequence[str]) -> list[str]:
-        """Validate CSV header columns and return the list of extra columns."""
+    def _normalize_and_validate_header(
+        self,
+        header: Sequence[str],
+    ) -> tuple[tuple[str, ...], list[str]]:
         if not header:
             raise ValueError("CSV file is empty or missing a header row.")
 
+        normalized = tuple(col.strip() for col in header)
+        if any(not col for col in normalized):
+            raise ValueError("CSV header contains an empty column name.")
+
         seen: set[str] = set()
         duplicates: list[str] = []
-        for col in header:
+        for col in normalized:
             if col in seen:
                 duplicates.append(col)
             seen.add(col)
         if duplicates:
             raise ValueError(f"Duplicate column names in CSV header: {duplicates}.")
 
-        header_set = set(header)
+        header_set = set(normalized)
         missing_entity_cols = [
             col for col in self.entity_columns if col not in header_set
         ]
@@ -166,10 +179,15 @@ class ColumnRuleEntityExtractor:
                 )
 
         known_cols = set(self.entity_columns).union(self.metadata_columns)
-        extra_cols = [col for col in header if col not in known_cols]
+        extra_cols = [col for col in normalized if col not in known_cols]
         if extra_cols and not self.allow_extra_columns:
             raise ValueError(f"Unexpected extra column(s) in CSV header: {extra_cols}.")
 
+        return normalized, extra_cols
+
+    def validate_header(self, header: Sequence[str]) -> list[str]:
+        """Validate CSV header columns and return the list of extra columns."""
+        _, extra_cols = self._normalize_and_validate_header(header)
         return extra_cols
 
     def _classify_invalid(self, raw_value: str | None) -> str | None:
@@ -266,31 +284,48 @@ class ColumnRuleEntityExtractor:
         skipped: list[SkippedField] = []
 
         with path.open("r", encoding=encoding, newline="") as handle:
-            reader = csv.reader(handle)
-            header = next(reader, None)
-            if header is None:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames:
                 raise ValueError(f"CSV file {source_file!r} is empty or missing a header.")
-            extra_cols = self.validate_header(header)
+            headers, extra_cols = self._normalize_and_validate_header(reader.fieldnames)
+            reader.fieldnames = list(headers)
             metadata_cols = tuple(
-                col for col in self.metadata_columns if col in header
+                col for col in self.metadata_columns if col in headers
             ) + tuple(extra_cols)
 
-            expected_len = len(header)
-            for row_index, row_values in enumerate(reader, start=1):
-                if len(row_values) != expected_len:
+            record_number = 0
+            for row in reader:
+                if row is None:
+                    continue
+                if None in row:
                     raise ValueError(
-                        f"Malformed CSV row {row_index} in {source_file!r}: "
-                        f"expected {expected_len} columns, found {len(row_values)}."
+                        f"Malformed CSV row {reader.line_num} in {source_file!r}: "
+                        "has more fields than its header."
+                    )
+                if all(value is None or not value.strip() for value in row.values()):
+                    continue
+                if any(row.get(header) is None for header in headers):
+                    raise ValueError(
+                        f"Malformed CSV row {reader.line_num} in {source_file!r}: "
+                        "has fewer fields than its header."
                     )
 
-                source_record_id = format_source_record_id(row_index)
+                row_map = {header: row[header] for header in headers}
+                if not any(value.strip() for value in row_map.values()):
+                    continue
+
+                record_number += 1
+                row_values = [row_map[header] for header in headers]
+                source_record_id = format_source_record_id(
+                    record_number,
+                    dataset_version=self.dataset_version,
+                )
                 row_hash = compute_source_row_hash(row_values)
-                row_map = dict(zip(header, row_values))
                 metadata = {col: row_map[col] for col in metadata_cols}
 
                 record = SourceRecord(
                     source_record_id=source_record_id,
-                    row_index=row_index,
+                    row_index=record_number,
                     source_file=source_file,
                     source_row_hash=row_hash,
                     metadata=metadata,

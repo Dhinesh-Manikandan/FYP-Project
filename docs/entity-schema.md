@@ -1,8 +1,8 @@
 # Entity Extraction, Linking & Storage Schema
 
-> **Status:** Implemented (Phases 3, 4, 5, and 6A).  
-> **Scope:** Structured tabular entity extraction, non-destructive normalization, conservative linking, standalone duplicate diagnostics, and atomic local JSONL persistence over `prasad22/healthcare-dataset`.  
-> **Not implemented yet:** Document-level/entity-level exposure ledgers, knowledge graph, privacy policy decisions, PostgreSQL store, and Member 1 document/chunk/RAG integration.  
+> **Status:** Implemented (Phases 3, 4, 5, 6A, `document_links.py` integration bridge, and Phase 6.6 persistent automatic backup).  
+> **Scope:** Structured tabular entity extraction, non-destructive normalization, conservative linking, standalone duplicate diagnostics, atomic local JSONL persistence with single-generation automatic backup, and validated Member 1 manifest/chunk-attribute integration over `prasad22/healthcare-dataset`.  
+> **Not implemented yet:** Document-level/entity-level exposure ledgers, knowledge graph, privacy policy decisions, and PostgreSQL store.  
 > **Privacy note:** No patient-like rows or dataset entity names are included in this document.
 
 ---
@@ -17,7 +17,8 @@
 | `src/multirag/entities/linker.py` | `EntityLinker` protocol, `ConservativeEntityLinker`, `DEFAULT_CONTROLLED_VOCABULARIES`. |
 | `src/multirag/entities/diagnostics.py` | Standalone read-only `DuplicateGroup`, `DuplicateDiagnostics`, `find_duplicate_diagnostics`. |
 | `src/multirag/entities/pipeline.py` | `run_entity_extraction_pipeline`, `run_entity_extraction_with_diagnostics`. |
-| `src/multirag/entities/storage.py` | `EntityStore` protocol, `StorageManifest`, `JsonlEntityStore`, strict JSONL deserializers, and filename constants. |
+| `src/multirag/entities/storage.py` | `EntityStore` protocol, `StorageManifest`, `JsonlEntityStore` (atomic writes + persistent automatic backup), strict JSONL deserializers, and filename constants. |
+| `src/multirag/entities/document_links.py` | `DocumentChunkLink`, `ChunkAttributeLink`, `EntityDocumentIndex`, manifest/attribute loaders, and `build_entity_document_index`. |
 | `src/multirag/entities/cli.py` | CLI entry point: `python -m multirag.entities.cli export`. |
 
 All core modules use Python standard library only (`dependencies = []` in `pyproject.toml`).
@@ -83,7 +84,7 @@ All dataclasses are immutable (`frozen=True`) and expose `.to_dict()` for JSON-s
 ```python
 @dataclass(frozen=True)
 class SourceRecord:
-    source_record_id: str          # Snapshot-bound row ID, e.g. "REC_000001"
+    source_record_id: str          # Snapshot-bound row ID, e.g. "healthcare-v2-row-000001"
     row_index: int                 # 1-based CSV data row index (excluding header)
     source_file: str | None        # Basename only (never full local path)
     source_row_hash: str           # Full 64-char SHA-256 of canonical JSON row array
@@ -222,7 +223,7 @@ All hashed IDs use `hashlib.sha256` (UTF-8, uppercase hex) and embed no raw PII.
 
 | Identifier | Format | Input Basis | Stability | Collision Guard |
 |---|---|---|---|---|
-| `source_record_id` | `REC_{row_index:06d}` | 1-based CSV data row index | Snapshot-bound | Unique per physical row |
+| `source_record_id` | `healthcare-v{dataset_version}-row-{row_index:06d}` | 1-based CSV data row index (default `dataset_version="2"`) | Snapshot-bound | Unique per physical row |
 | `source_row_hash` | 64-char SHA-256 hex | Canonical JSON array of ordered raw row values | Content-bound | Full SHA-256 |
 | `occurrence_id` | `OCC_{SHA256[:16]}` | `f"{source_record_id}\|{source_attribute}\|{entity_type.value}\|{mention_index}"` | Snapshot-bound | `IdCollisionGuard` raises `ValueError` |
 | `entity_id` | `ENT_{TYPE_CODE}_{SHA256[:16]}` | `f"{entity_type.value}:{normalized_value}"` (`DOC`, `HOSP`, `DIAG`, `MED`, `INS`; `PAT` blocked) | Order-independent (same Python/Unicode version) | `IdCollisionGuard` raises `ValueError` |
@@ -244,13 +245,18 @@ Outputs are advisory signals only. Passing `diagnostics.record_notes` into `Cons
 `JsonlEntityStore` implements the `EntityStore` protocol (suitable for a future `PostgresEntityStore` without changing the pipeline):
 
 ```text
-data/intermediate/entities/   # Excluded from Git via .gitignore
-├── source_records.jsonl      # One SourceRecord JSON object per line
-├── entity_occurrences.jsonl  # One EntityOccurrence JSON object per line
-├── canonical_entities.jsonl  # One CanonicalEntity JSON object per line
-├── skipped_fields.jsonl      # One SkippedField JSON object per line
-└── manifest.json             # Aggregate-only StorageManifest
+data/intermediate/
+├── entities/                      # Excluded from Git via .gitignore
+│   ├── source_records.jsonl       # One SourceRecord JSON object per line
+│   ├── entity_occurrences.jsonl   # One EntityOccurrence JSON object per line
+│   ├── canonical_entities.jsonl   # One CanonicalEntity JSON object per line
+│   ├── skipped_fields.jsonl       # One SkippedField JSON object per line
+│   └── manifest.json              # Aggregate-only StorageManifest
+├── entities_backup/               # Immediately previous valid generation (auto-managed)
+
 ```
+
+- **Persistent automatic backup:** `JsonlEntityStore.save()` automatically rotates the previous valid 5-file generation into the sibling `entities_backup/` directory (retaining only one previous generation; no backup created on first generation; rollback safety on staging, promotion, or rotation failure). See [interfaces.md](interfaces.md#integration-constraints).
 
 - **Atomic writes:** All four JSONL files and `manifest.json` are staged to `.tmp` files (`flush()` + `os.fsync()`) before replacement. Any stale `manifest.json` is unlinked before swapping data files, and the new `manifest.json` is moved into place last so a manifest never certifies a partial export. Temporary files are cleaned up on both success and failure.
 - **CLI command:**

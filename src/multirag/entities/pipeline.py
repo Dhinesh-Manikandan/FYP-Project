@@ -16,7 +16,7 @@ from .diagnostics import DuplicateDiagnostics, find_duplicate_diagnostics
 from .extractor import ColumnRuleEntityExtractor
 from .linker import ConservativeEntityLinker, EntityLinker
 from .normalizer import EntityNormalizer, normalize_mentions
-from .schema import SCHEMA_VERSION, ExtractionResult
+from .schema import DEFAULT_DATASET_VERSION, SCHEMA_VERSION, ExtractionResult
 
 
 def run_entity_extraction_with_diagnostics(
@@ -27,9 +27,14 @@ def run_entity_extraction_with_diagnostics(
     linker: EntityLinker | None = None,
     include_diagnostics: bool = True,
     encoding: str = "utf-8-sig",
+    dataset_version: str = DEFAULT_DATASET_VERSION,
 ) -> tuple[ExtractionResult, DuplicateDiagnostics | None]:
     """Run extraction → normalization → optional diagnostics → linking on a CSV file."""
-    active_extractor = ColumnRuleEntityExtractor() if extractor is None else extractor
+    active_extractor = (
+        ColumnRuleEntityExtractor(dataset_version=dataset_version)
+        if extractor is None
+        else extractor
+    )
     active_linker = ConservativeEntityLinker() if linker is None else linker
 
     batch = active_extractor.extract_csv(csv_path, encoding=encoding)
@@ -64,6 +69,7 @@ def run_entity_extraction_pipeline(
     linker: EntityLinker | None = None,
     include_diagnostics: bool = True,
     encoding: str = "utf-8-sig",
+    dataset_version: str = DEFAULT_DATASET_VERSION,
 ) -> ExtractionResult:
     """Run extraction → normalization → linking and return ``ExtractionResult``."""
     result, _ = run_entity_extraction_with_diagnostics(
@@ -73,5 +79,6 @@ def run_entity_extraction_pipeline(
         linker=linker,
         include_diagnostics=include_diagnostics,
         encoding=encoding,
+        dataset_version=dataset_version,
     )
     return result

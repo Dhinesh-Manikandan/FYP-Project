@@ -19,6 +19,8 @@ from typing import Mapping, Sequence
 
 SCHEMA_VERSION = "1.0.0"
 
+DEFAULT_DATASET_VERSION = "2"
+
 HASH_PREFIX_LENGTH = 16
 
 
@@ -84,14 +86,23 @@ def _sha256_hex(payload: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
 
 
-def format_source_record_id(row_index: int) -> str:
+def format_source_record_id(
+    row_index: int,
+    dataset_version: str = DEFAULT_DATASET_VERSION,
+) -> str:
     """Format a snapshot-bound source record ID from a 1-based CSV row index.
 
+    Matches Member 1's shared contract in ``docs/interfaces.md``:
+    ``healthcare-v{dataset_version}-row-{row_index:06d}``.
     This identifier is valid only for a fixed CSV version and row ordering.
     """
     if isinstance(row_index, bool) or row_index < 1:
         raise ValueError(f"row_index must be a positive integer, got {row_index!r}.")
-    return f"REC_{row_index:06d}"
+    if not isinstance(dataset_version, str) or not dataset_version.strip():
+        raise ValueError(
+            f"dataset_version must be a non-empty string, got {dataset_version!r}."
+        )
+    return f"healthcare-v{dataset_version}-row-{row_index:06d}"
 
 
 def compute_source_row_hash(row_values: Sequence[str]) -> str:
