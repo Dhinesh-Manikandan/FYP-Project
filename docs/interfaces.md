@@ -171,6 +171,34 @@ CanonicalEntity:
   link_method: EXACT_CONTROLLED_VOCAB | EXACT_NORMALIZED
   link_confidence: float | None  # 1.0 for CONFIRMED; None for PROVISIONAL
 
+RecordDocumentLink:
+  source_record_id: str
+  document_id: str
+  source_attribute: str | None   # None = entire row; column name = attribute-scoped split
+
+EntityOccurrence:
+  occurrence_id: str
+  entity_id: str | None          # None for PATIENT / UNLINKED / AMBIGUOUS
+  entity_type: PATIENT | DOCTOR | HOSPITAL | DIAGNOSIS | MEDICATION | INSURANCE_PROVIDER
+  original_value: str
+  normalized_value: str
+  source_record_id: str
+  source_attribute: str
+  link_status: CONFIRMED | PROVISIONAL | AMBIGUOUS | UNLINKED
+  link_method: EXACT_CONTROLLED_VOCAB | EXACT_NORMALIZED | NONE
+  link_confidence: float | None  # 1.0 for CONFIRMED; None otherwise
+
+CanonicalEntity:
+  entity_id: str
+  entity_type: DOCTOR | HOSPITAL | DIAGNOSIS | MEDICATION | INSURANCE_PROVIDER
+  canonical_value: str
+  observed_values: tuple[str, ...]
+  occurrence_count: int
+  source_record_count: int
+  link_status: CONFIRMED | PROVISIONAL
+  link_method: EXACT_CONTROLLED_VOCAB | EXACT_NORMALIZED
+  link_confidence: float | None  # 1.0 for CONFIRMED; None for PROVISIONAL
+
 PolicyDecision:
   action: ALLOW | GENERALIZE | REDACT | ABSTAIN
   released_text: str
