@@ -59,16 +59,16 @@ document/chunk IDs; no dataset or index files are tracked by Git.
 
 **Branch:** `feature/member-2-privacy-policy`
 
-1. [ ] Agree on entity, attribute and evidence interfaces with Members 1 and 3.
-2. [ ] Define documented sensitivity categories and configurable thresholds.
-3. [ ] Implement policy decisions: `ALLOW`, `GENERALIZE`, `REDACT` and
-   `ABSTAIN`, with explicit reasons suitable for audit logs.
-4. [ ] Implement evidence transformation and final-response screening.
-5. [ ] Define where reference DP-MultiRAG transformation/accounting ideas
-   are adapted and document assumptions; do not call a score “DP.”
-6. [ ] Add tests for each action, threshold boundaries, missing attributes and
-   sensitive information not being restored after transformation.
-7. [ ] Document configuration and test/run commands in the README.
+1. [~] Agree on entity, attribute and evidence interfaces with Members 1 and 3. *(In progress: proposed typed `EvidenceItem`, `ExposureContext`, `PolicyDecision`, `ScreeningResult` in `src/multirag/privacy/models.py`, compatible with `docs/interfaces.md`; awaiting confirmation from Members 1 & 3.)*
+2. [x] Define documented sensitivity categories and configurable thresholds. *(Done: `default_policy.json` verified against all 15 columns in local `healthcare_dataset.csv`.)*
+3. [x] Implement policy decisions: `ALLOW`, `GENERALIZE`, `REDACT` and
+   `ABSTAIN`, with explicit reasons suitable for audit logs. *(Done: deterministic, fail-closed engine in `policy.py`.)*
+4. [x] Implement evidence transformation and final-response screening. *(Done: `transformations.py` and `screening.py`.)*
+5. [x] Define where reference DP-MultiRAG transformation/accounting ideas
+   are adapted and document assumptions; do not call a score “DP.” *(Done: documented in `src/multirag/privacy/README.md`.)*
+6. [x] Add tests for each action, threshold boundaries, missing attributes and
+   sensitive information not being restored after transformation. *(Done: `tests/test_privacy_policy.py`.)*
+7. [x] Document configuration and test/run commands in the README. *(Done: root `README.md` and `src/multirag/privacy/README.md`.)*
 
 **Acceptance:** policy decisions are deterministic for a fixed policy/input,
 configurable, auditable and covered by tests. A blocked or uncertain policy
