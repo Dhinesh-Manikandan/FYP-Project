@@ -39,6 +39,43 @@ _COMMON_PII_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
 )
 
 
+def _value_present_in_text(text: str, value: str) -> bool:
+    """Return True if ``value`` appears in ``text`` as a case-insensitive literal."""
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    escaped = re.escape(cleaned)
+    left_bound = r"(?<!\w)" if cleaned[0].isalnum() else ""
+    right_bound = r"(?!\w)" if cleaned[-1].isalnum() else ""
+    pattern = re.compile(f"{left_bound}{escaped}{right_bound}", flags=re.IGNORECASE)
+    return pattern.search(text) is not None
+
+
+def _confirmed_disclosed_attributes(
+    screened_text: str,
+    decisions: Sequence[PolicyDecision],
+) -> Tuple[str, ...]:
+    """Return only allowed attributes whose actual value appears in ``screened_text``."""
+    # Ignore bracketed placeholders so redacted/generalized tokens never count as values.
+    visible_text = re.sub(r"\[[A-Z0-9_]+\]", " ", screened_text)
+    disclosed: List[str] = []
+    for decision in decisions:
+        if decision.action == PrivacyAction.ABSTAIN:
+            continue
+        for attr in decision.disclosed_attributes:
+            if attr in disclosed:
+                continue
+            value = decision.sanitized_attributes.get(attr)
+            if value is None:
+                for attr_dec in decision.attribute_decisions:
+                    if attr_dec.canonical_name == attr and attr_dec.action == PrivacyAction.ALLOW:
+                        value = attr_dec.transformed_value
+                        break
+            if value is not None and _value_present_in_text(visible_text, value):
+                disclosed.append(attr)
+    return tuple(disclosed)
+
+
 def _match_literal_spans(text: str, needle: str) -> List[str]:
     cleaned = needle.strip()
     if not cleaned or len(cleaned) < 2:
@@ -204,12 +241,8 @@ def screen_response(
             abstained=True,
         )
 
-    # Only report disclosed attributes that actually survived screening.
-    disclosed: List[str] = []
-    for decision in decisions:
-        for attr in decision.disclosed_attributes:
-            if attr not in disclosed:
-                disclosed.append(attr)
+    # Only report allowed attributes whose actual values appear in the final screened text.
+    disclosed = _confirmed_disclosed_attributes(screened, decisions)
 
     # If every upstream decision was ABSTAIN and no new text is approved, abstain.
     if decisions and all(d.action == PrivacyAction.ABSTAIN for d in decisions):
@@ -232,7 +265,7 @@ def screen_response(
             screened_text=screened,
             reason="Response passed privacy screening with no protected leaks detected.",
             findings=(),
-            disclosed_attributes=tuple(disclosed),
+            disclosed_attributes=disclosed,
             abstained=False,
         )
 
@@ -246,6 +279,6 @@ def screen_response(
             f"(action={overall_action.value})."
         ),
         findings=tuple(findings),
-        disclosed_attributes=tuple(disclosed),
+        disclosed_attributes=disclosed,
         abstained=False,
     )

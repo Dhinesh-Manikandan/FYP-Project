@@ -57,17 +57,17 @@ document/chunk IDs; no dataset or index files are tracked by Git.
 
 ## Member 2 — Privacy policy and evidence controls
 
-**Branch:** `feature/member-2-privacy-policy`
+**Branch:** `feature/sarveswar-member-2-evidence-contract` (follow-up to merged `feature/sarveswar-member-2-privacy-policy`)
 
-1. [~] Agree on entity, attribute and evidence interfaces with Members 1 and 3. *(In progress: proposed typed `EvidenceItem`, `ExposureContext`, `PolicyDecision`, `ScreeningResult` in `src/multirag/privacy/models.py`, compatible with `docs/interfaces.md`; awaiting confirmation from Members 1 & 3.)*
+1. [x] Agree on entity, attribute and evidence interfaces with Members 1 and 3. *(Finalized `EvidenceItem`, `TECHNICAL_METADATA_KEYS`, `evidence_from_document`/`evidence_from_chunk`, `PolicyDecision`, and `ScreeningResult` in `docs/interfaces.md` and `src/multirag/privacy/`.)*
 2. [x] Define documented sensitivity categories and configurable thresholds. *(Done: `default_policy.json` verified against all 15 columns in local `healthcare_dataset.csv`.)*
 3. [x] Implement policy decisions: `ALLOW`, `GENERALIZE`, `REDACT` and
-   `ABSTAIN`, with explicit reasons suitable for audit logs. *(Done: deterministic, fail-closed engine in `policy.py`.)*
-4. [x] Implement evidence transformation and final-response screening. *(Done: `transformations.py` and `screening.py`.)*
+   `ABSTAIN`, with explicit reasons suitable for audit logs. *(Done: deterministic, fail-closed engine in `policy.py`, including `missing_clinical_attributes_fail_closed`.)*
+4. [x] Implement evidence transformation and final-response screening. *(Done: `transformations.py` and `screening.py`; `screen_response()` verifies disclosed attribute values appear in `screened_text`.)*
 5. [x] Define where reference DP-MultiRAG transformation/accounting ideas
    are adapted and document assumptions; do not call a score “DP.” *(Done: documented in `src/multirag/privacy/README.md`.)*
 6. [x] Add tests for each action, threshold boundaries, missing attributes and
-   sensitive information not being restored after transformation. *(Done: `tests/test_privacy_policy.py`.)*
+   sensitive information not being restored after transformation. *(Done: `tests/test_privacy_policy.py` including real Member 1 document/chunk-to-policy integration tests.)*
 7. [x] Document configuration and test/run commands in the README. *(Done: root `README.md` and `src/multirag/privacy/README.md`.)*
 
 **Acceptance:** policy decisions are deterministic for a fixed policy/input,

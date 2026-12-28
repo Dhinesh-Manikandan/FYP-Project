@@ -126,26 +126,77 @@ class ExposureContext:
             raise ValueError("turn_count must be >= 0")
 
 
+TECHNICAL_METADATA_KEYS: FrozenSet[str] = frozenset(
+    {
+        "document_id",
+        "chunk_id",
+        "chunk_index",
+        "source_record_id",
+        "source_file",
+        "source_row",
+        "dataset_version",
+        "patient_id",
+    }
+)
+
+
 @dataclass(frozen=True)
 class EvidenceItem:
     """Input evidence unit passed into policy evaluation and transformation.
 
-    Compatible with the shared `Document` / `Chunk` shapes in docs/interfaces.md.
+    Clinical/source fields belong in ``attributes``; technical provenance
+    (``document_id``, ``chunk_id``, ``source_record_id``, etc.) belongs in
+    ``metadata`` and the dedicated ID fields. Compatible with the shared
+    ``HealthcareDocument`` / ``DocumentChunk`` shapes in ``docs/interfaces.md``.
     """
 
     document_id: str
     text: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    source_record_id: Optional[str] = None
     patient_id: Optional[str] = None
     entity_ids: Tuple[str, ...] = ()
     chunk_id: Optional[str] = None
     attributes: Optional[Mapping[str, Any]] = None
 
+    def resolved_source_record_id(self) -> Optional[str]:
+        """Return explicit source_record_id, or provenance metadata value if present."""
+        if self.source_record_id:
+            return self.source_record_id
+        meta_val = self.metadata.get("source_record_id")
+        return str(meta_val) if meta_val is not None and str(meta_val).strip() else None
+
+    def technical_metadata(self) -> Dict[str, Any]:
+        """Return technical provenance metadata kept separate from clinical rules."""
+        tech: Dict[str, Any] = {
+            key: value
+            for key, value in self.metadata.items()
+            if key in TECHNICAL_METADATA_KEYS
+        }
+        tech.setdefault("document_id", self.document_id)
+        if self.chunk_id is not None:
+            tech.setdefault("chunk_id", self.chunk_id)
+        sr_id = self.resolved_source_record_id()
+        if sr_id is not None:
+            tech.setdefault("source_record_id", sr_id)
+        if self.patient_id is not None:
+            tech.setdefault("patient_id", self.patient_id)
+        return tech
+
     def resolved_attributes(self) -> Dict[str, Any]:
-        """Return explicit attributes if supplied, else metadata dict."""
-        if self.attributes is not None:
-            return dict(self.attributes)
-        return dict(self.metadata)
+        """Return clinical/source attributes only, excluding technical metadata.
+
+        If ``attributes`` is supplied, technical provenance keys are filtered
+        out while preserving explicit empty dicts (so policy evaluation fails
+        closed). Otherwise falls back to non-technical entries in ``metadata``
+        so provenance-only metadata never passes as clinical attributes.
+        """
+        source = self.attributes if self.attributes is not None else self.metadata
+        return {
+            key: value
+            for key, value in source.items()
+            if key not in TECHNICAL_METADATA_KEYS
+        }
 
 
 @dataclass(frozen=True)
@@ -174,6 +225,7 @@ class PolicyDecision:
     reason: str
     document_id: str = ""
     chunk_id: Optional[str] = None
+    source_record_id: Optional[str] = None
     entity_ids: Tuple[str, ...] = ()
     exposure_score: float = 0.0
     sufficiency_score: float = 1.0

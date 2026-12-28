@@ -542,6 +542,7 @@ attribution and license notices if code is adapted.
 | Date | Change |
 |---|---|
 | 2026-12-24 | Added initial team scaffold, ownership boundaries, dataset notes, branch workflow and test setup. |
+| 2026-12-28 | Finalized Member 2 `EvidenceItem` contract on `feature/sarveswar-member-2-evidence-contract`: separated clinical `attributes` from `TECHNICAL_METADATA_KEYS`, added `evidence_from_document()` / `evidence_from_chunk()` adapters, added fail-closed `ABSTAIN` on missing clinical attributes, fixed `screen_response()` to report only actually released attributes, and added real Member 1 document/chunk-to-policy integration tests. |
 
 Update this log and the relevant sections whenever project structure,
 dependencies, interfaces, setup commands or behavior change.

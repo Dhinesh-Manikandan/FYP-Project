@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import pytest
 
+from multirag.data.dataset import HealthcareRecord
+from multirag.data.documents import chunk_record, record_to_document
 from multirag.privacy import (
     EvidenceItem,
     ExposureContext,
@@ -15,7 +17,10 @@ from multirag.privacy import (
     PrivacyAction,
     PrivacyPolicy,
     SensitivityTier,
+    TECHNICAL_METADATA_KEYS,
     compute_sufficiency,
+    evidence_from_chunk,
+    evidence_from_document,
     generalize_age,
     generalize_billing,
     generalize_blood_type,
@@ -386,3 +391,196 @@ def test_max_attributes_per_entity_escalates_to_redact(policy: PrivacyPolicy):
     assert "max_attributes_per_entity_exceeded" in dec.triggered_rules
     assert "Diabetes" not in dec.released_text
     assert "Metformin" not in dec.released_text
+
+
+def _synthetic_healthcare_record() -> HealthcareRecord:
+    return HealthcareRecord(
+        source_record_id="healthcare-v2-row-000001",
+        source_file="synthetic.csv",
+        source_row=1,
+        dataset_version="2",
+        fields={
+            "Name": "Alex Rivera",
+            "Age": "42",
+            "Gender": "Female",
+            "Blood Type": "AB+",
+            "Medical Condition": "Diabetes",
+            "Date of Admission": "2023-05-14",
+            "Doctor": "Dr. Jordan Lee",
+            "Hospital": "Metro General",
+            "Insurance Provider": "Aetna",
+            "Billing Amount": "25432.10",
+            "Room Number": "305",
+            "Admission Type": "Emergency",
+            "Discharge Date": "2023-05-19",
+            "Medication": "Metformin",
+            "Test Results": "Abnormal",
+        },
+        patient_id=None,
+    )
+
+
+def test_provenance_only_metadata_fails_closed_to_abstain(policy: PrivacyPolicy):
+    record = _synthetic_healthcare_record()
+    doc = record_to_document(record)
+
+    # Misconfigured integration passing only Member 1's provenance metadata (no clinical attributes).
+    ev = EvidenceItem(
+        document_id=doc.document_id,
+        text=doc.text,
+        metadata=doc.metadata,
+    )
+    decision = policy.evaluate_evidence(ev, ExposureContext())
+
+    assert decision.action == PrivacyAction.ABSTAIN
+    assert decision.is_audit_complete is False
+    assert "missing_clinical_attributes_fail_closed" in decision.triggered_rules
+    assert decision.source_record_id == "healthcare-v2-row-000001"
+    assert decision.released_text == policy.abstain_message
+    assert "Alex Rivera" not in decision.released_text
+    assert "25432.10" not in decision.released_text
+
+    # Adapter with omitted attributes also fails closed.
+    ev_no_attrs = evidence_from_document(doc)
+    assert policy.evaluate_evidence(ev_no_attrs, ExposureContext()).action == PrivacyAction.ABSTAIN
+
+
+def test_explicit_empty_attributes_fails_closed(policy: PrivacyPolicy):
+    ev = EvidenceItem(
+        document_id="DOC_EMPTY",
+        text="Patient Alex Rivera with Diabetes.",
+        metadata={"Name": "Alex Rivera"},
+        attributes={},
+    )
+    decision = policy.evaluate_evidence(ev, ExposureContext())
+    assert decision.action == PrivacyAction.ABSTAIN
+    assert decision.is_audit_complete is False
+    assert "missing_clinical_attributes_fail_closed" in decision.triggered_rules
+    assert "Alex Rivera" not in decision.released_text
+
+
+def test_technical_metadata_keys_excluded_from_clinical_rules(policy: PrivacyPolicy):
+    ev = EvidenceItem(
+        document_id="doc-healthcare-v2-row-000001",
+        chunk_id="doc-healthcare-v2-row-000001-chunk-0001",
+        source_record_id="healthcare-v2-row-000001",
+        text="Patient Alex Rivera has Diabetes.",
+        metadata={
+            "document_id": "doc-healthcare-v2-row-000001",
+            "chunk_id": "doc-healthcare-v2-row-000001-chunk-0001",
+            "chunk_index": 1,
+            "source_record_id": "healthcare-v2-row-000001",
+            "source_file": "synthetic.csv",
+            "source_row": 1,
+            "dataset_version": "2",
+            "patient_id": None,
+            "Name": "Alex Rivera",
+            "Medical Condition": "Diabetes",
+        },
+    )
+    resolved = ev.resolved_attributes()
+    assert set(resolved.keys()) == {"Name", "Medical Condition"}
+    assert TECHNICAL_METADATA_KEYS.isdisjoint(resolved.keys())
+
+    tech = ev.technical_metadata()
+    assert tech["source_record_id"] == "healthcare-v2-row-000001"
+    assert tech["chunk_id"] == "doc-healthcare-v2-row-000001-chunk-0001"
+
+    decision = policy.evaluate_evidence(ev, ExposureContext())
+    assert decision.source_record_id == "healthcare-v2-row-000001"
+    assert all(d.canonical_name not in TECHNICAL_METADATA_KEYS for d in decision.attribute_decisions)
+    assert "Alex Rivera" not in decision.released_text
+    assert "[REDACTED_NAME]" in decision.released_text
+
+
+def test_real_member1_document_to_policy_and_screening_flow(policy: PrivacyPolicy):
+    record = _synthetic_healthcare_record()
+    doc = record_to_document(record)
+
+    ev = evidence_from_document(
+        doc,
+        attributes=record.fields,
+        entity_ids=("ENT_DIAG_TEST",),
+    )
+    decision = policy.evaluate_evidence(
+        ev,
+        ExposureContext(document_exposure=0.10, entity_exposure=0.10),
+    )
+
+    assert decision.document_id == "doc-healthcare-v2-row-000001"
+    assert decision.source_record_id == "healthcare-v2-row-000001"
+    assert decision.entity_ids == ("ENT_DIAG_TEST",)
+    assert decision.is_audit_complete is True
+    assert "max_attributes_per_entity_exceeded" in decision.triggered_rules
+    assert "Alex Rivera" not in decision.released_text
+    assert "[REDACTED_NAME]" in decision.released_text
+    assert "25432.10" not in decision.released_text
+    assert "[REDACTED_BILLING]" in decision.released_text
+
+    # Screen an answer mentioning Diabetes (which was redacted above) and Emergency (LOW, allowed).
+    # Diabetes must be caught and redacted; Gender (not mentioned) must NOT be reported as disclosed.
+    screened = screen_response(
+        "The patient had an Emergency admission for Diabetes.",
+        decisions=[decision],
+        policy=policy,
+    )
+    assert screened.approved is True
+    assert screened.action == PrivacyAction.REDACT
+    assert "Diabetes" not in screened.screened_text
+    assert "[REDACTED_CONDITION]" in screened.screened_text
+    assert screened.disclosed_attributes == ("Admission Type",)
+
+
+def test_real_member1_chunk_to_policy_scopes_attributes(policy: PrivacyPolicy):
+    record = _synthetic_healthcare_record()
+    attributed_chunks = chunk_record(record, max_chars=120)
+    assert len(attributed_chunks) >= 2
+
+    first_chunk = attributed_chunks[0]
+    ev = evidence_from_chunk(first_chunk, record_fields=record.fields)
+
+    assert ev.document_id == "doc-healthcare-v2-row-000001"
+    assert ev.chunk_id == "doc-healthcare-v2-row-000001-chunk-0001"
+    assert ev.source_record_id == "healthcare-v2-row-000001"
+    assert set(ev.resolved_attributes().keys()) == set(first_chunk.source_attributes)
+
+    decision = policy.evaluate_evidence(ev, ExposureContext())
+    assert decision.chunk_id == "doc-healthcare-v2-row-000001-chunk-0001"
+    assert "Alex Rivera" not in decision.released_text
+
+    # Missing record_fields fails closed.
+    ev_missing = evidence_from_chunk(first_chunk)
+    assert policy.evaluate_evidence(ev_missing, ExposureContext()).action == PrivacyAction.ABSTAIN
+
+
+def test_screen_response_reports_only_actually_disclosed_attributes(policy: PrivacyPolicy):
+    ev = EvidenceItem(
+        document_id="DOC_DISCLOSE",
+        text="Patient is Female, admitted via Emergency with Diabetes.",
+        metadata={"document_id": "DOC_DISCLOSE"},
+        attributes={
+            "Gender": "Female",
+            "Admission Type": "Emergency",
+            "Medical Condition": "Diabetes",
+        },
+    )
+    decision = policy.evaluate_evidence(ev, ExposureContext(document_exposure=0.0, entity_exposure=0.0))
+    assert set(decision.disclosed_attributes) == {"Gender", "Admission Type", "Medical Condition"}
+
+    # Answer mentions only Diabetes — Gender and Admission Type must NOT be reported.
+    screened = screen_response(
+        "The diagnosis recorded is Diabetes.",
+        decisions=[decision],
+        policy=policy,
+    )
+    assert screened.approved is True
+    assert screened.disclosed_attributes == ("Medical Condition",)
+
+    # Answer mentions none of the allowed values — disclosed_attributes must be empty.
+    screened_none = screen_response(
+        "The requested summary has no matching details.",
+        decisions=[decision],
+        policy=policy,
+    )
+    assert screened_none.approved is True
+    assert screened_none.disclosed_attributes == ()
