@@ -17,18 +17,21 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from .models import (
     AttributeDecision,
     AttributeRule,
     CombinationRule,
+    DisclosureRecord,
+    EntityLinkStatus,
     EvidenceItem,
     ExposureContext,
     ExposureThresholds,
     PolicyDecision,
     PrivacyAction,
     SensitivityTier,
+    TECHNICAL_METADATA_KEYS,
     strictest_action,
 )
 from .transformations import (
@@ -38,6 +41,17 @@ from .transformations import (
 )
 
 DEFAULT_POLICY_PATH = Path(__file__).with_name("default_policy.json")
+
+_VALID_ESCALATION_ACTIONS: FrozenSet[PrivacyAction] = frozenset(
+    {PrivacyAction.GENERALIZE, PrivacyAction.REDACT, PrivacyAction.ABSTAIN}
+)
+
+
+def _distinct_link_statuses(ctx: ExposureContext) -> FrozenSet[EntityLinkStatus]:
+    statuses = set(ctx.entity_link_statuses.values())
+    if ctx.link_status is not None:
+        statuses.add(ctx.link_status)
+    return frozenset(statuses)
 
 
 def _normalize_key(name: str) -> str:
@@ -60,11 +74,20 @@ class PrivacyPolicy:
     )
     pseudonym_salt: Optional[str] = None
     description: str = ""
+    provisional_link_action: Optional[PrivacyAction] = None
 
     def __post_init__(self) -> None:
         if self.unknown_attribute_action == PrivacyAction.ALLOW:
             raise ValueError(
                 "unknown_attribute_action must not be ALLOW (fail-closed policy required)"
+            )
+        if (
+            self.provisional_link_action is not None
+            and self.provisional_link_action not in _VALID_ESCALATION_ACTIONS
+        ):
+            raise ValueError(
+                "provisional_link_action must be None or one of "
+                "GENERALIZE, REDACT, ABSTAIN (ALLOW is not a valid escalation action)"
             )
 
     def _rule_lookup(self) -> Dict[str, AttributeRule]:
@@ -156,7 +179,18 @@ class PrivacyPolicy:
             rules_hit.append("missing_attribute_value")
             reasons.append("Attribute value is missing or empty")
 
-        if ctx.is_ambiguous_link and rule.sensitivity in (
+        statuses = _distinct_link_statuses(ctx)
+        is_mixed_status = len(statuses) > 1
+        should_escalate_ambiguous = ctx.is_ambiguous_link or (
+            ctx.link_status == EntityLinkStatus.AMBIGUOUS and not is_mixed_status
+        )
+        should_escalate_provisional = (
+            self.provisional_link_action is not None
+            and ctx.link_status == EntityLinkStatus.PROVISIONAL
+            and not is_mixed_status
+        )
+
+        if should_escalate_ambiguous and rule.sensitivity in (
             SensitivityTier.MODERATE,
             SensitivityTier.HIGH,
             SensitivityTier.CRITICAL,
@@ -168,6 +202,42 @@ class PrivacyPolicy:
                 reasons.append(
                     f"Ambiguous entity link escalated action to {action.value}"
                 )
+        elif ctx.has_ambiguous_link and not ctx.is_ambiguous_link:
+            rules_hit.append("ambiguous_link_guard")
+            reasons.append(
+                "Ambiguous entity link present in context; recorded for audit "
+                "without escalating unrelated attribute"
+            )
+
+        if ctx.has_provisional_link:
+            rules_hit.append("provisional_entity_link")
+            reasons.append(
+                "Provisional entity link (unverified exact-normalized match; "
+                "not treated as CONFIRMED)"
+            )
+            if (
+                should_escalate_provisional
+                and self.provisional_link_action is not None
+                and rule.sensitivity
+                in (
+                    SensitivityTier.MODERATE,
+                    SensitivityTier.HIGH,
+                    SensitivityTier.CRITICAL,
+                )
+            ):
+                next_action = strictest_action(action, self.provisional_link_action)
+                if next_action != action:
+                    action = next_action
+                    reasons.append(
+                        f"Provisional entity link escalated action to {action.value}"
+                    )
+
+        if ctx.has_unlinked_entity:
+            rules_hit.append("unlinked_entity_mention")
+            reasons.append(
+                "Unlinked entity mention (no canonical entity_id; "
+                "no cross-record aggregation)"
+            )
 
         exp_score = self.compute_exposure_score(ctx)
         exp_action, exp_reason = self._exposure_floor_action(exp_score)
@@ -201,6 +271,85 @@ class PrivacyPolicy:
     def _canonicalize_attribute_set(self, names: FrozenSet[str] | List[str]) -> FrozenSet[str]:
         return frozenset(self.get_attribute_rule(name)[0].name for name in names)
 
+    def _build_disclosure_records(
+        self,
+        *,
+        document_id: str,
+        chunk_id: Optional[str],
+        source_record_id: Optional[str],
+        entity_ids: Tuple[str, ...],
+        attr_decisions: Sequence[AttributeDecision] = (),
+        raw_attrs: Optional[Mapping[str, Any]] = None,
+        missing_attributes: Sequence[str] = (),
+        force_abstain: bool = False,
+    ) -> Tuple[DisclosureRecord, ...]:
+        """Build structured provenance records for one evaluated evidence item."""
+        records: List[DisclosureRecord] = []
+        seen_attrs: set[str] = set()
+
+        for dec in attr_decisions:
+            applied = PrivacyAction.ABSTAIN if force_abstain else dec.action
+            transformed = None if force_abstain else dec.transformed_value
+            was_missing = "missing_attribute_value" in dec.triggered_rules
+            records.append(
+                DisclosureRecord(
+                    attribute=dec.canonical_name,
+                    source_record_id=source_record_id,
+                    document_id=document_id,
+                    chunk_id=chunk_id,
+                    entity_ids=entity_ids,
+                    applied_action=applied,
+                    transformed_value=transformed,
+                    released_in_response=False,
+                    value_was_missing=was_missing,
+                )
+            )
+            seen_attrs.add(dec.canonical_name)
+
+        if raw_attrs is not None:
+            for key, value in raw_attrs.items():
+                canon = self.get_attribute_rule(key)[0].name
+                if canon in seen_attrs:
+                    continue
+                was_missing = value is None or (
+                    isinstance(value, str) and value.strip() == ""
+                )
+                records.append(
+                    DisclosureRecord(
+                        attribute=canon,
+                        source_record_id=source_record_id,
+                        document_id=document_id,
+                        chunk_id=chunk_id,
+                        entity_ids=entity_ids,
+                        applied_action=PrivacyAction.ABSTAIN,
+                        transformed_value=None,
+                        released_in_response=False,
+                        value_was_missing=was_missing,
+                    )
+                )
+                seen_attrs.add(canon)
+
+        for attr_name in missing_attributes:
+            canon = self.get_attribute_rule(attr_name)[0].name
+            if canon in seen_attrs:
+                continue
+            records.append(
+                DisclosureRecord(
+                    attribute=canon,
+                    source_record_id=source_record_id,
+                    document_id=document_id,
+                    chunk_id=chunk_id,
+                    entity_ids=entity_ids,
+                    applied_action=PrivacyAction.ABSTAIN,
+                    transformed_value=None,
+                    released_in_response=False,
+                    value_was_missing=True,
+                )
+            )
+            seen_attrs.add(canon)
+
+        return tuple(records)
+
     def evaluate_evidence(
         self,
         evidence: EvidenceItem,
@@ -212,14 +361,68 @@ class PrivacyPolicy:
         raw_attrs = evidence.resolved_attributes()
         source_record_id = evidence.resolved_source_record_id()
 
+        # Identify any declared expected clinical attributes missing from available evidence.
+        declared_expected = tuple(
+            dict.fromkeys(
+                attr
+                for attr in evidence.expected_attributes
+                if attr not in TECHNICAL_METADATA_KEYS
+            )
+        )
+        derived_missing = tuple(
+            attr for attr in declared_expected if attr not in raw_attrs
+        )
+        explicit_missing = tuple(
+            dict.fromkeys(
+                attr
+                for attr in evidence.missing_attributes
+                if attr not in TECHNICAL_METADATA_KEYS
+            )
+        )
+        all_missing = tuple(dict.fromkeys((*explicit_missing, *derived_missing)))
+
         # Fail closed if clinical/source attributes are missing or only provenance metadata was provided.
         if not raw_attrs:
+            rules = ["missing_clinical_attributes_fail_closed"]
+            reason = (
+                "Missing clinical attributes; failing closed to ABSTAIN "
+                "rather than releasing unverified evidence text."
+            )
+            if all_missing:
+                rules.append("incomplete_clinical_attributes_fail_closed")
+                reason = (
+                    f"{reason} Missing expected attribute(s): {', '.join(all_missing)}."
+                )
+            return PolicyDecision(
+                action=PrivacyAction.ABSTAIN,
+                released_text=self.abstain_message,
+                reason=reason,
+                document_id=evidence.document_id,
+                chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
+                entity_ids=evidence.entity_ids,
+                exposure_score=exp_score,
+                sufficiency_score=0.0,
+                triggered_rules=tuple(rules),
+                is_audit_complete=False,
+                disclosure_records=self._build_disclosure_records(
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    source_record_id=source_record_id,
+                    entity_ids=evidence.entity_ids,
+                    missing_attributes=all_missing,
+                    force_abstain=True,
+                ),
+            )
+
+        # Fail closed if some declared provenance attributes are unavailable.
+        if all_missing:
             return PolicyDecision(
                 action=PrivacyAction.ABSTAIN,
                 released_text=self.abstain_message,
                 reason=(
-                    "Missing clinical attributes; failing closed to ABSTAIN "
-                    "rather than releasing unverified evidence text."
+                    "Incomplete clinical attributes; failing closed to ABSTAIN. "
+                    f"Missing expected attribute(s): {', '.join(all_missing)}."
                 ),
                 document_id=evidence.document_id,
                 chunk_id=evidence.chunk_id,
@@ -227,8 +430,22 @@ class PrivacyPolicy:
                 entity_ids=evidence.entity_ids,
                 exposure_score=exp_score,
                 sufficiency_score=0.0,
-                triggered_rules=("missing_clinical_attributes_fail_closed",),
+                triggered_rules=("incomplete_clinical_attributes_fail_closed",),
+                protected_values=tuple(
+                    (self.get_attribute_rule(k)[0].name, str(v), PrivacyAction.ABSTAIN.value)
+                    for k, v in raw_attrs.items()
+                    if v is not None and str(v).strip()
+                ),
                 is_audit_complete=False,
+                disclosure_records=self._build_disclosure_records(
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    source_record_id=source_record_id,
+                    entity_ids=evidence.entity_ids,
+                    raw_attrs=raw_attrs,
+                    missing_attributes=all_missing,
+                    force_abstain=True,
+                ),
             )
 
         # Hard abstain if global exposure crosses abstain threshold.
@@ -252,12 +469,43 @@ class PrivacyPolicy:
                     for k, v in raw_attrs.items()
                     if v is not None and str(v).strip()
                 ),
+                disclosure_records=self._build_disclosure_records(
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    source_record_id=source_record_id,
+                    entity_ids=evidence.entity_ids,
+                    raw_attrs=raw_attrs,
+                    force_abstain=True,
+                ),
             )
 
         # Evaluate each attribute individually first.
+        # Status precedence contract:
+        # - link_status describes the primary/target entity; entity_link_statuses
+        #   describes individual entity IDs; neither overrides the other.
+        # - Legacy is_ambiguous_link=True preserves blanket conservative escalation.
+        # - When AMBIGUOUS arrives only via link_status/entity_link_statuses,
+        #   do NOT blanket-escalate unrelated attributes in evaluate_evidence().
+        # - When multiple distinct statuses coexist (e.g. CONFIRMED+PROVISIONAL
+        #   or UNLINKED+PROVISIONAL), do NOT blanket-escalate unrelated attributes.
+        all_statuses = _distinct_link_statuses(ctx)
+        is_mixed_status = len(all_statuses) > 1
+        attr_ctx = ExposureContext(
+            document_exposure=ctx.document_exposure,
+            entity_exposure=ctx.entity_exposure,
+            turn_count=ctx.turn_count,
+            previously_disclosed_attributes=ctx.previously_disclosed_attributes,
+            is_ambiguous_link=ctx.is_ambiguous_link,
+            link_status=(
+                None
+                if ctx.link_status == EntityLinkStatus.AMBIGUOUS
+                else ctx.link_status
+            ),
+            entity_link_statuses=ctx.entity_link_statuses,
+        )
         attr_decisions: Dict[str, AttributeDecision] = {}
         for key, value in raw_attrs.items():
-            dec = self.evaluate_attribute(key, value, ctx)
+            dec = self.evaluate_attribute(key, value, attr_ctx)
             attr_decisions[key] = dec
 
         triggered_rules: List[str] = []
@@ -308,6 +556,14 @@ class PrivacyPolicy:
                     (dec.canonical_name, str(raw_attrs[k]), PrivacyAction.ABSTAIN.value)
                     for k, dec in attr_decisions.items()
                     if raw_attrs[k] is not None and str(raw_attrs[k]).strip()
+                ),
+                disclosure_records=self._build_disclosure_records(
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    source_record_id=source_record_id,
+                    entity_ids=evidence.entity_ids,
+                    attr_decisions=tuple(attr_decisions.values()),
+                    force_abstain=True,
                 ),
             )
 
@@ -427,12 +683,56 @@ class PrivacyPolicy:
                 sanitized_attributes=sanitized_attrs,
                 disclosed_attributes=(),
                 protected_values=tuple(protected_values),
+                disclosure_records=self._build_disclosure_records(
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    source_record_id=source_record_id,
+                    entity_ids=evidence.entity_ids,
+                    attr_decisions=final_attr_decisions,
+                    force_abstain=True,
+                ),
             )
 
-        if ctx.is_ambiguous_link:
+        if ctx.has_ambiguous_link:
             triggered_rules.append("ambiguous_link_guard")
+            if ctx.is_ambiguous_link:
+                reason_parts.append(
+                    f"Ambiguous entity link guarded with minimum {self.ambiguous_link_action.value}."
+                )
+            else:
+                reason_parts.append(
+                    "Ambiguous entity link detected in context; recorded for audit "
+                    "without blanket-escalating unrelated attributes because "
+                    "EvidenceItem has no entity-to-attribute mapping."
+                )
+
+        if ctx.has_provisional_link:
+            triggered_rules.append("provisional_entity_link")
+            if self.provisional_link_action is None:
+                reason_parts.append(
+                    "Provisional entity link recorded (audit-only; not treated as CONFIRMED)."
+                )
+            elif is_mixed_status:
+                reason_parts.append(
+                    "Provisional entity link recorded in mixed-status context; "
+                    "not blanket-escalating unrelated attributes because "
+                    "EvidenceItem has no entity-to-attribute mapping."
+                )
+            elif ctx.link_status == EntityLinkStatus.PROVISIONAL:
+                reason_parts.append(
+                    "Provisional entity link guarded with minimum "
+                    f"{self.provisional_link_action.value}."
+                )
+            else:
+                reason_parts.append(
+                    "Provisional entity link recorded in entity_link_statuses "
+                    "(audit-only without primary target link_status)."
+                )
+
+        if ctx.has_unlinked_entity:
+            triggered_rules.append("unlinked_entity_mention")
             reason_parts.append(
-                f"Ambiguous entity link guarded with minimum {self.ambiguous_link_action.value}."
+                "Unlinked entity mention recorded (audit-only; no cross-record aggregation)."
             )
 
         if not reason_parts:
@@ -461,6 +761,14 @@ class PrivacyPolicy:
             sanitized_attributes=sanitized_attrs,
             disclosed_attributes=tuple(dict.fromkeys(disclosed_attrs)),
             protected_values=tuple(protected_values),
+            disclosure_records=self._build_disclosure_records(
+                document_id=evidence.document_id,
+                chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
+                entity_ids=evidence.entity_ids,
+                attr_decisions=final_attr_decisions,
+                force_abstain=False,
+            ),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -471,6 +779,11 @@ class PrivacyPolicy:
             "description": self.description,
             "unknown_attribute_action": self.unknown_attribute_action.value,
             "ambiguous_link_action": self.ambiguous_link_action.value,
+            "provisional_link_action": (
+                self.provisional_link_action.value
+                if self.provisional_link_action is not None
+                else None
+            ),
             "abstain_message": self.abstain_message,
             "thresholds": {
                 "generalize_threshold": self.thresholds.generalize_threshold,
@@ -524,7 +837,7 @@ def policy_from_dict(data: Mapping[str, Any]) -> PrivacyPolicy:
         redact_threshold=float(thresholds_raw.get("redact_threshold", 0.65)),
         abstain_threshold=float(thresholds_raw.get("abstain_threshold", 0.90)),
         min_sufficiency=float(thresholds_raw.get("min_sufficiency", 0.30)),
-        max_attributes_per_entity=int(thresholds_raw.get("max_attributes_per_entity", 5)),
+        max_attributes_per_entity=int(thresholds_raw.get("max_attributes_per_entity", 8)),
         doc_exposure_weight=float(thresholds_raw.get("doc_exposure_weight", 0.40)),
         entity_exposure_weight=float(thresholds_raw.get("entity_exposure_weight", 0.60)),
     )
@@ -555,6 +868,13 @@ def policy_from_dict(data: Mapping[str, Any]) -> PrivacyPolicy:
         for item in data.get("combination_rules", [])
     )
 
+    raw_provisional_action = data.get("provisional_link_action")
+    provisional_link_action = (
+        PrivacyAction(raw_provisional_action)
+        if raw_provisional_action is not None
+        else None
+    )
+
     return PrivacyPolicy(
         policy_id=str(data.get("policy_id", "custom-policy")),
         version=str(data.get("version", "0.1.0")),
@@ -575,4 +895,5 @@ def policy_from_dict(data: Mapping[str, Any]) -> PrivacyPolicy:
             )
         ),
         pseudonym_salt=data.get("pseudonym_salt"),
+        provisional_link_action=provisional_link_action,
     )

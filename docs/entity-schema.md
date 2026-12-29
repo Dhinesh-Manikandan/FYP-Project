@@ -2,7 +2,8 @@
 
 > **Status:** Implemented (Phases 3, 4, 5, 6A, `document_links.py` integration bridge, and Phase 6.6 persistent automatic backup).  
 > **Scope:** Structured tabular entity extraction, non-destructive normalization, conservative linking, standalone duplicate diagnostics, atomic local JSONL persistence with single-generation automatic backup, and validated Member 1 manifest/chunk-attribute integration over `prasad22/healthcare-dataset`.  
-> **Not implemented yet:** Document-level/entity-level exposure ledgers, knowledge graph, privacy policy decisions, and PostgreSQL store.  
+> **Companion contracts:** Document-level privacy ledger, entity-level privacy ledger, Knowledge Graph, and privacy policy are implemented under `src/multirag/accounting/` and `src/multirag/privacy/` — see [interfaces.md](interfaces.md).  
+> **Not implemented yet:** PostgreSQL store backends, conversation history / query rewriting, LLM generation wrapper, and end-to-end RAG pipeline orchestration.  
 > **Privacy note:** No patient-like rows or dataset entity names are included in this document.
 
 ---
@@ -21,7 +22,7 @@
 | `src/multirag/entities/document_links.py` | `DocumentChunkLink`, `ChunkAttributeLink`, `EntityDocumentIndex`, manifest/attribute loaders, and `build_entity_document_index`. |
 | `src/multirag/entities/cli.py` | CLI entry point: `python -m multirag.entities.cli export`. |
 
-All core modules use Python standard library only (`dependencies = []` in `pyproject.toml`).
+All `multirag.entities` modules use Python standard library only (root `pyproject.toml` declares `dependencies = ["faiss-cpu>=1.16.1"]` for Member 1's retrieval package).
 
 ---
 
@@ -175,7 +176,7 @@ class ExtractionResult:
 
 - `DuplicateGroup` (`diagnostics.py`): `signature`, `kind` (`"exact_duplicate"` or `"near_duplicate_age_variant"`), `source_record_ids`, `age_spread`, `non_numeric_age_difference`.
 - `DuplicateDiagnostics` (`diagnostics.py`): `exact_duplicate_groups`, `near_duplicate_groups`, `record_notes` (`Mapping[str, tuple[str, ...]]`).
-- `StorageManifest` (`storage.py`): `schema_version`, `source_file` (basename only), `generated_at` (ISO 8601 UTC), `total_source_records`, `total_entity_occurrences`, `total_canonical_entities`, `total_skipped_fields`, `occurrence_counts_by_type`, `occurrence_counts_by_link_status`, `canonical_counts_by_type`, `canonical_counts_by_link_status`.
+- `StorageManifest` (`storage.py`): `schema_version`, `source_file` (basename only), `generated_at` (ISO 8601 UTC), `total_source_records`, `total_entity_occurrences`, `total_canonical_entities`, `total_skipped_fields`, `occurrence_counts_by_type`, `occurrence_counts_by_link_status`, `canonical_counts_by_type`, `canonical_counts_by_link_status`. *(Note: `dataset_version` is not stored on `StorageManifest`; downstream consumers verify version parity via `source_record_id` prefix checks.)*
 
 ---
 
@@ -245,7 +246,7 @@ Outputs are advisory signals only. Passing `diagnostics.record_notes` into `Cons
 `JsonlEntityStore` implements the `EntityStore` protocol (suitable for a future `PostgresEntityStore` without changing the pipeline):
 
 ```text
-data/intermediate/
+data/artifacts/
 ├── entities/                      # Excluded from Git via .gitignore
 │   ├── source_records.jsonl       # One SourceRecord JSON object per line
 │   ├── entity_occurrences.jsonl   # One EntityOccurrence JSON object per line
@@ -253,7 +254,7 @@ data/intermediate/
 │   ├── skipped_fields.jsonl       # One SkippedField JSON object per line
 │   └── manifest.json              # Aggregate-only StorageManifest
 ├── entities_backup/               # Immediately previous valid generation (auto-managed)
-
+└── entities_backup_pre_phase5/    # Historical backup (untouched by automatic rotation)
 ```
 
 - **Persistent automatic backup:** `JsonlEntityStore.save()` automatically rotates the previous valid 5-file generation into the sibling `entities_backup/` directory (retaining only one previous generation; no backup created on first generation; rollback safety on staging, promotion, or rotation failure). See [interfaces.md](interfaces.md#integration-constraints).
@@ -263,14 +264,14 @@ data/intermediate/
   ```powershell
   python -m multirag.entities.cli export `
     --input data/raw/healthcare_dataset.csv `
-    --output data/intermediate/entities/
+    --output data/artifacts/entities/
   ```
-  Prints aggregate statistics only and exits non-zero on missing/malformed inputs or export failures.
+  Optional flags: `--encoding` (default `utf-8-sig`), `--dataset-version` (default `2`), `--no-diagnostics`. Prints aggregate statistics only and exits non-zero on missing/malformed inputs or export failures.
 - **Loading persisted outputs:**
   ```python
   from multirag.entities import JsonlEntityStore
 
-  store = JsonlEntityStore("data/intermediate/entities")
+  store = JsonlEntityStore("data/artifacts/entities")
   manifest = store.load_manifest()
   records = store.load_records()
   occurrences = store.load_occurrences()

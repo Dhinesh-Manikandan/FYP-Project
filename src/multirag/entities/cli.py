@@ -3,7 +3,7 @@
 Example usage:
     python -m multirag.entities.cli export \\
         --input path/to/healthcare_dataset.csv \\
-        --output data/intermediate/entities/
+        --output data/artifacts/entities/
 
 Only aggregate statistics are printed to stdout. No individual healthcare
 records or entity values are ever printed.
@@ -20,7 +20,7 @@ from .pipeline import run_entity_extraction_pipeline
 from .schema import DEFAULT_DATASET_VERSION
 from .storage import JsonlEntityStore, StorageManifest
 
-DEFAULT_OUTPUT_DIR = Path("data") / "intermediate" / "entities"
+DEFAULT_OUTPUT_DIR = Path("data") / "artifacts" / "entities"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Example:\n"
             "  python -m multirag.entities.cli export "
             "--input path/to/healthcare_dataset.csv "
-            "--output data/intermediate/entities/"
+            "--output data/artifacts/entities/"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

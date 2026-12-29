@@ -42,8 +42,7 @@ decimal, both date fields parse as dates, and the remaining values are text.
 Treat `Room Number` as a categorical identifier, not a numeric measurement.
 The profile reports aggregate counts only; it does not print patient-like
 values.
-These are the publisher's documented fields, **not a verified inspection of
-the downloaded CSV**. One of the contributor has since inspected the downloaded Kaggle v2
+The team has inspected the downloaded Kaggle v2
 file (`healthcare_dataset.csv`, 55,500 rows × 15 columns, 0 missing values,
 534 exact duplicate pairs, and no `Subject ID` column). Note that the FYP
 report (`Reports/FYP Report.pdf`, Table 5.3) describes 16 attributes including
@@ -77,20 +76,25 @@ FYP-Project/
 ├── data/
 │   ├── raw/                             # Local input data; ignored by Git
 │   ├── processed/                       # Generated Member 1 outputs; ignored by Git
-│   └── intermediate/                    # Generated Member 3 outputs; ignored by Git
+│   └── artifacts/                       # Generated Member 3 outputs; ignored by Git
 │       ├── entities/                    # Current active generation (5 files)
 │       ├── entities_backup/             # Immediately previous valid generation (auto-managed)
-│       
-├── docs/                    # Shared interfaces and design decisions
+│       ├── knowledge_graph/             # Persisted Knowledge Graph (3 files)
+│       ├── document_ledger/             # Runtime Document Privacy Ledger (created on write)
+│       └── entity_ledger/               # Runtime Entity Privacy Ledger (created on write)
+├── docs/                    # Shared contracts (interfaces.md, entity-schema.md, rag-integration-guide.md)
 ├── src/multirag/
-│   ├── accounting/          # Document and entity exposure ledgers (Member 3)
-│   ├── conversation/        # History and query rewriting (Member 4)
+│   ├── accounting/          # Member 3: modular ledgers & Knowledge Graph
+│   │   ├── document_ledger/ # Document-Level Privacy Ledger
+│   │   ├── entity_ledger/   # Entity-Level Privacy Ledger & attribution resolver
+│   │   └── graph/           # Persisted provenance Knowledge Graph
+│   ├── conversation/        # History and query rewriting (Member 4; stub)
 │   ├── data/                # Dataset loading and document construction (Member 1)
-│   ├── entities/            # Extraction, normalization, linking, graph (Member 3)
-│   ├── generation/          # LLM integration and generation controls
-│   ├── pipeline/            # Shared end-to-end orchestration (Member 4/integration)
+│   ├── entities/            # Extraction, normalization, linking, JSONL store (Member 3)
+│   ├── generation/          # LLM integration and generation controls (stub)
+│   ├── pipeline/            # Shared end-to-end orchestration (Member 4/integration; stub)
 │   ├── privacy/             # Policy, transformations and response screening (Member 2)
-│   └── retrieval/            # Baseline and exposure-aware retrieval (Member 1)
+│   └── retrieval/           # Baseline and exposure-aware retrieval (Member 1)
 ├── tests/
 ├── TASKS.md
 ├── pyproject.toml
@@ -102,6 +106,177 @@ is implemented in `multirag.data` and `multirag.retrieval`: it validates the
 observed headers, streams records, preserves extra columns, creates stable
 record/document/chunk IDs, and provides BM25, FAISS cosine search and a
 generator-injected baseline RAG wrapper.
+
+## Data Preparation and Artifact Generation
+
+All commands run from the repository root (`FYP-Project/`) using Python 3.10+
+and the project virtual environment. No absolute developer-specific paths are
+required.
+
+### 1. Final data directory structure
+
+```text
+data/
+├── raw/
+│   └── healthcare_dataset.csv           # Local Kaggle v2 input (Git-ignored)
+├── processed/
+│   ├── document_manifest.csv            # source_record_id -> document_id mapping
+│   ├── chunk_manifest.csv               # chunk/document/source IDs & chunk_index
+│   ├── document_chunks.jsonl            # Chunk prose & metadata
+│   └── chunk_attributes.jsonl           # Column-level attribute-to-chunk provenance
+└── artifacts/
+    ├── entities/                        # Active entity generation (5 files)
+    │   ├── source_records.jsonl
+    │   ├── entity_occurrences.jsonl
+    │   ├── canonical_entities.jsonl
+    │   ├── skipped_fields.jsonl
+    │   └── manifest.json
+    ├── entities_backup/                 # Previous valid entity generation (auto-rotated)
+    ├── knowledge_graph/                 # Persisted Knowledge Graph (3 files)
+    │   ├── graph_nodes.jsonl
+    │   ├── graph_edges.jsonl
+    │   └── manifest.json
+    ├── document_ledger/                 # Runtime Document Privacy Ledger (future RAG)
+    │   ├── document_exposure_events.jsonl
+    │   ├── document_exposure_state.jsonl
+    │   └── manifest.json
+    └── entity_ledger/                   # Runtime Entity Privacy Ledger (future RAG)
+        ├── entity_exposure_events.jsonl
+        ├── entity_exposure_state.jsonl
+        └── manifest.json
+```
+
+### 2. Output locations
+
+| Component | Default Output Path | Creator / Trigger |
+|---|---|---|
+| Document & chunk outputs | `data/processed/` | `python -m multirag.data.build` |
+| Entity extraction & linking | `data/artifacts/entities/` | `python -m multirag.entities.cli export` |
+| Previous entity backup | `data/artifacts/entities_backup/` | Auto-rotated by `cli export` (2nd+ run) |
+| Knowledge Graph | `data/artifacts/knowledge_graph/` | `python -m multirag.accounting.graph.graph_builder` |
+| Document Privacy Ledger | `data/artifacts/document_ledger/` | `JsonlDocumentLedgerStore()` (runtime, on write) |
+| Entity Privacy Ledger | `data/artifacts/entity_ledger/` | `JsonlEntityLedgerStore()` (runtime, on write) |
+
+### 3. Environment setup and dataset acquisition
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+```
+
+For dense FAISS/Sentence Transformers retrieval (optional during dataset
+preparation), install `python -m pip install -e ".[dev,embeddings]"`.
+
+**Dataset acquisition (`prasad22/healthcare-dataset`, version 2):**
+
+- **Source:** [Healthcare Dataset on Kaggle](https://www.kaggle.com/datasets/prasad22/healthcare-dataset) (synthetic data generated using Faker).
+- **Expected local file and path:** `data/raw/healthcare_dataset.csv` (Git-ignored; do not commit raw data).
+- **How to obtain:** Open the Kaggle dataset page, sign in with a Kaggle account, download the dataset archive (version 2), and extract `healthcare_dataset.csv` into `data/raw/`. (If using an alternative programmatic downloader such as a Kaggle API client, configure your own Kaggle API credentials separately; no download script is bundled in this repository.)
+- **License and usage:** The Kaggle page lists the license as **CC0**. Retain dataset attribution in project documentation and reports, and do not treat `Name` as a unique patient identifier.
+
+### 4. Exact generation commands (in execution order)
+
+All output directories are created automatically by their commands/stores.
+
+```powershell
+# Step 1: Aggregate dataset profile (optional; prints counts only)
+python -m multirag.data.profile data\raw\healthcare_dataset.csv
+
+# Step 2: Generate processed documents, chunks, manifests, and attribute provenance
+# (Inputs: --input data/raw/healthcare_dataset.csv; Outputs: data/processed/)
+# Add --build-index only when sentence-transformers and numpy/faiss are installed.
+python -m multirag.data.build
+
+# Step 3: Extract, normalize, link, and persist entity artifacts
+# (Inputs: --input data/raw/healthcare_dataset.csv; Outputs: data/artifacts/entities/)
+# On 2nd+ runs, rotates previous valid generation to data/artifacts/entities_backup/.
+python -m multirag.entities.cli export `
+  --input data/raw/healthcare_dataset.csv `
+  --output data/artifacts/entities/
+
+# Step 4: Build and persist the Knowledge Graph explicitly (one-time build)
+# (Inputs: data/artifacts/entities/ + data/processed/; Outputs: data/artifacts/knowledge_graph/)
+python -m multirag.accounting.graph.graph_builder
+```
+
+Actual verified CLI flags:
+- `multirag.data.build`: `--input`, `--output-dir`, `--chunk-size`, `--embedding-batch-size`, `--build-index`, `--model` (dataset version defaults to `"2"` internally).
+- `multirag.entities.cli export`: `--input` (required), `--output`, `--encoding`, `--dataset-version`, `--no-diagnostics`.
+- `multirag.accounting.graph.graph_builder`: `--entities-dir`, `--document-manifest`, `--chunk-manifest`, `--chunk-attributes`, `--output-dir`, `--dataset-version`.
+
+### 5. Artifact validation
+
+Verify snapshot parity across processed manifests and entity artifacts, then
+confirm the persisted Knowledge Graph loads cleanly without rebuilding:
+
+```powershell
+python -c "
+from multirag.entities import JsonlEntityStore, build_entity_document_index
+from multirag.accounting.graph import load_knowledge_graph
+
+ent = JsonlEntityStore('data/artifacts/entities')
+idx = build_entity_document_index(
+    'data/processed/document_manifest.csv',
+    'data/processed/chunk_manifest.csv',
+    chunk_attributes_path='data/processed/chunk_attributes.jsonl',
+    expected_source_record_ids=(r.source_record_id for r in ent.load_records()),
+    strict=True,
+)
+kg = load_knowledge_graph(
+    'data/artifacts/knowledge_graph',
+    expected_dataset_version='2',
+    expected_source_entity_generated_at=ent.load_manifest().generated_at,
+)
+print('records:', len(idx.source_record_ids), 'nodes:', kg.node_count, 'edges:', kg.edge_count)
+"
+```
+
+### 6. Dataset refresh and regeneration
+
+When replacing `data/raw/healthcare_dataset.csv` with a new snapshot:
+1. Re-run Steps 1–4 in order so processed manifests, entity outputs, and the Knowledge Graph stay aligned on the same `source_record_id` snapshot (use matching `--dataset-version` where applicable).
+2. `multirag.data.build` overwrites the 4 files in `data/processed/`.
+3. `multirag.entities.cli export` atomically promotes the new generation into `data/artifacts/entities/` and automatically rotates the previous valid generation into `data/artifacts/entities_backup/`.
+4. `multirag.accounting.graph.graph_builder` atomically replaces `data/artifacts/knowledge_graph/` (and rolls back on mid-replacement failure).
+5. **Do not** mix artifacts from different dataset versions or snapshots; the graph builder and `EntityDocumentIndex(strict=True)` reject mismatched record IDs.
+
+### 7. Document and Entity Ledger runtime initialization
+
+The ledgers are **not** populated during dataset preparation (no fake events
+are generated). During future RAG execution, initialize them with their
+defaults (`data/artifacts/document_ledger/` and `data/artifacts/entity_ledger/`):
+
+```python
+from multirag.accounting import (
+    DocumentPrivacyLedger,
+    EntityPrivacyLedger,
+    JsonlDocumentLedgerStore,
+    JsonlEntityAttributionResolver,
+    JsonlEntityLedgerStore,
+)
+
+doc_store = JsonlDocumentLedgerStore()  # defaults to data/artifacts/document_ledger
+doc_ledger = DocumentPrivacyLedger(doc_store)
+
+ent_resolver = JsonlEntityAttributionResolver(
+    "data/artifacts/entities",
+    dataset_version="2",
+)
+ent_store = JsonlEntityLedgerStore()    # defaults to data/artifacts/entity_ledger
+ent_ledger = EntityPrivacyLedger(ent_store, ent_resolver)
+```
+
+Directories and JSONL files are created automatically on the first event write;
+`load_manifest()` returns an empty manifest before initialization.
+
+### 8. Troubleshooting
+
+- **`numpy` missing / `test_retrieval.py` or `test_package_structure.py` fails:** Run `python -m pip install -e ".[dev]"` in an environment with wheel/network access, or run non-NumPy tests with `python -m pytest tests --ignore=tests/test_retrieval.py --ignore=tests/test_package_structure.py`.
+- **`Missing persisted graph artifact`:** Run Step 4 (`python -m multirag.accounting.graph.graph_builder`). `load_knowledge_graph()` intentionally never rebuilds silently.
+- **`Incompatible source snapshots` / `dataset_version mismatch`:** Re-run Steps 2–4 together against the same CSV snapshot.
+- **`RuntimeWarning` from `runpy` on `graph_builder`:** Harmless warning caused by `graph/__init__.py` importing `graph_builder` before `-m` execution.
+- **Corrupted ledger state/manifest:** Call `rebuild_states()` to regenerate derived snapshots from `document_exposure_events.jsonl` or `entity_exposure_events.jsonl`.
 
 ## Setup, run and check
 
@@ -234,7 +409,7 @@ Member 3 implements a standalone, rule-based entity pipeline under
 5. **JSONL persistence & CLI (`storage.py`, `cli.py`):** Writes outputs
    atomically to local UTF-8 JSONL files plus an aggregate-only `manifest.json`
    behind the `EntityStore` protocol, with automatic single-generation
-   persistent backup rotation into `data/intermediate/entities_backup/`.
+   persistent backup rotation into `data/artifacts/entities_backup/`.
 6. **Member 1 integration bridge (`document_links.py`):** Validates and joins
    Member 1's `document_manifest.csv`, `chunk_manifest.csv`, and optional
    `chunk_attributes.jsonl` in memory via `EntityDocumentIndex` and
@@ -292,13 +467,13 @@ python -m multirag.entities.cli export --help
 # 6. Place healthcare_dataset.csv under data/raw/ (ignored by Git) and export
 python -m multirag.entities.cli export `
   --input data/raw/healthcare_dataset.csv `
-  --output data/intermediate/entities/
+  --output data/artifacts/entities/
 ```
 
 If your CSV is stored elsewhere, replace `--input` with that file's local path
 (for example, a path inside your `kagglehub` cache). Optional flags:
 
-- `--output <dir>` — destination directory (default: `data/intermediate/entities`).
+- `--output <dir>` — destination directory (default: `data/artifacts/entities`).
 - `--encoding <name>` — CSV input encoding (default: `utf-8-sig`).
 - `--dataset-version <ver>` — version embedded in `source_record_id` (default: `2`).
 - `--no-diagnostics` — omit standalone duplicate/near-duplicate advisory notes.
@@ -310,7 +485,7 @@ CSVs, or export errors.
 ### Output directory and files
 
 ```text
-data/intermediate/
+data/artifacts/
 ├── entities/                      # Current active generation
 │   ├── source_records.jsonl       # One SourceRecord per CSV row (metadata + source_row_hash)
 │   ├── entity_occurrences.jsonl   # One EntityOccurrence per extracted mention (with link metadata)
@@ -337,7 +512,7 @@ details.
 python -c "
 from multirag.entities import JsonlEntityStore, build_entity_document_index
 
-store = JsonlEntityStore('data/intermediate/entities')
+store = JsonlEntityStore('data/artifacts/entities')
 records = store.load_records()
 occurrences = store.load_occurrences()
 index = build_entity_document_index(
@@ -360,136 +535,12 @@ or linking:
 ```python
 from multirag.entities import JsonlEntityStore
 
-store = JsonlEntityStore("data/intermediate/entities")
+store = JsonlEntityStore("data/artifacts/entities")
 manifest = store.load_manifest()
 result = store.load_result()  # records, occurrences, canonical_entities, skipped_fields
 ```
 
-All files inside `data/intermediate/entities/` are **excluded from Git** by
-`.gitignore` and must never be committed. Every team member should generate
-them locally from their own copy of the CSV.
-
-## Member 3 (Dhinesh)
-
-## Entity Extraction Pipeline
-
-Member 3 implements a standalone, rule-based entity pipeline under
-`src/multirag/entities/` that operates directly on the original Kaggle CSV
-(no dependency on Member 1's document conversion or RAG pipeline yet):
-
-1. **Extraction (`extractor.py`):** Reads CSV rows directly, validates headers
-   and row widths, keeps the 9 non-entity columns verbatim as record-level
-   metadata, logs missing/empty/placeholder entity cells in `skipped_fields`,
-   and preserves raw entity values verbatim.
-2. **Normalization (`normalizer.py`):** Non-destructive Unicode NFC →
-   whitespace collapse/strip → `casefold()` → Unicode NFC normalization.
-   Titles, suffixes, legal designations, punctuation, and `original_value` are
-   always preserved.
-3. **Conservative linking (`linker.py`):**
-   - `DIAGNOSIS`, `MEDICATION`, `INSURANCE_PROVIDER`: exact match against the
-     configured controlled vocabularies → `CONFIRMED` (`link_confidence = 1.0`).
-     Out-of-vocabulary values fall back to `PROVISIONAL`.
-   - `DOCTOR`, `HOSPITAL`: exact normalized name matching only → `PROVISIONAL`
-     (`link_confidence = None`). Provisional matches do **not** represent
-     verified real-world identities.
-   - `PATIENT`: **never** linked across records by `Name` alone and never
-     assigned a canonical `entity_id` (`entity_id = None`). Single occurrences
-     are `UNLINKED`; colliding names are `AMBIGUOUS`. Zero `PATIENT` canonical
-     entities are generated.
-4. **Duplicate diagnostics (`diagnostics.py`):** Standalone read-only helper
-   detecting exact duplicate rows (`source_row_hash`) and potential
-   `Age`-perturbed near-duplicates strictly as advisory notes without altering
-   linking decisions.
-5. **JSONL persistence & CLI (`storage.py`, `cli.py`):** Writes outputs
-   atomically to local UTF-8 JSONL files plus an aggregate-only `manifest.json`
-   behind the `EntityStore` protocol.
-
-Full schema, ID-generation, and normalization details are in
-[docs/entity-schema.md](docs/entity-schema.md); cross-member handoff contracts
-are in [docs/interfaces.md](docs/interfaces.md).
-
-### Supported entity types
-
-`PATIENT` (`Name`), `DOCTOR` (`Doctor`), `HOSPITAL` (`Hospital`), `DIAGNOSIS`
-(`Medical Condition`), `MEDICATION` (`Medication`), and `INSURANCE_PROVIDER`
-(`Insurance Provider`). The remaining 9 columns (`Age`, `Gender`, `Blood Type`,
-`Date of Admission`, `Discharge Date`, `Room Number`, `Admission Type`,
-`Billing Amount`, `Test Results`) are preserved as record-level metadata.
-
-### Patient identity limitations
-
-The actual `prasad22/healthcare-dataset` v2 CSV has **no `Subject ID`** or
-persistent patient key. Repeated normalized names frequently conflict on
-`Gender`, `Blood Type`, or `Age`, and the file contains 534 exact duplicate
-pairs plus 4,966 `Age`-perturbed near-duplicate pairs. Accordingly, no patient
-identity resolution or cross-record patient merging is performed.
-
-### Setup and generate entity outputs locally
-
-Requires Python 3.10 or newer. No console script entry point is registered in
-`pyproject.toml`; invoke the CLI module with `python -m multirag.entities.cli`.
-
-```powershell
-# 1. Clone the repository and switch to the branch
-git clone https://github.com/Dhinesh-Manikandan/FYP-Project.git
-cd FYP-Project
-git switch feature/dhinesh-entity-accounting
-
-# 2. Create and activate a virtual environment (Python 3.10+)
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# 3. Install the package and dev dependencies (pytest)
-python -m pip install -e ".[dev]"
-
-# 4. Run the test suite (uses synthetic fixtures only)
-python -m pytest
-
-# 5. Inspect CLI help and available options
-python -m multirag.entities.cli --help
-python -m multirag.entities.cli export --help
-
-# 6. Place healthcare_dataset.csv under data/raw/ (ignored by Git) and export
-python -m multirag.entities.cli export `
-  --input data/raw/healthcare_dataset.csv `
-  --output data/intermediate/entities/
-```
-
-If your CSV is stored elsewhere, replace `--input` with that file's local path
-(for example, a path inside your `kagglehub` cache). Optional flags:
-
-- `--output <dir>` — destination directory (default: `data/intermediate/entities`).
-- `--encoding <name>` — CSV input encoding (default: `utf-8-sig`).
-- `--no-diagnostics` — omit standalone duplicate/near-duplicate advisory notes.
-
-The CLI prints aggregate statistics only (no individual healthcare records or
-entity values) and returns a non-zero exit code on missing inputs, malformed
-CSVs, or export errors.
-
-### Output directory and files
-
-```text
-data/intermediate/entities/
-├── source_records.jsonl      # One SourceRecord per CSV row (metadata + source_row_hash)
-├── entity_occurrences.jsonl  # One EntityOccurrence per extracted mention (with link metadata)
-├── canonical_entities.jsonl  # CONFIRMED and PROVISIONAL CanonicalEntity entries (no PATIENT)
-├── skipped_fields.jsonl      # Audit log of missing/empty/invalid entity cells
-└── manifest.json             # Schema version, source filename, timestamp, and aggregate counts
-```
-
-JSONL is the current persistence format. Downstream modules and developers can
-load the generated files directly without rerunning extraction, normalization,
-or linking:
-
-```python
-from multirag.entities import JsonlEntityStore
-
-store = JsonlEntityStore("data/intermediate/entities")
-manifest = store.load_manifest()
-result = store.load_result()  # records, occurrences, canonical_entities, skipped_fields
-```
-
-All files inside `data/intermediate/entities/` are **excluded from Git** by
+All files inside `data/artifacts/entities/` are **excluded from Git** by
 `.gitignore` and must never be committed. Every team member should generate
 them locally from their own copy of the CSV.
 
@@ -541,8 +592,14 @@ attribution and license notices if code is adapted.
 
 | Date | Change |
 |---|---|
-| 2026-12-24 | Added initial team scaffold, ownership boundaries, dataset notes, branch workflow and test setup. |
+| 2026-12-24 | Added initial team scaffold, ownership boundaries, dataset notes, branch workflow and test setup. |   
+| 2026-12-24 | Inspected Kaggle dataset v2; added schema-checked loading, record documents/chunks, aggregate profiling, BM25 and FAISS-backed baseline retrieval. |
+| 2026-12-25 | Added full source-record/document and chunk manifests, built the 55,500-vector FAISS index, and measured BM25/dense/hybrid smoke retrieval. |
+| 2026-12-25 | Implemented entity extraction, normalization, conservative linking, duplicate diagnostics, atomic JSONL storage, CLI export, and synthetic tests; updated README, interfaces, and entity schema docs. |
+| 2026-12-26 | Added `chunk_attributes.jsonl` attribute-to-chunk provenance, `EntityDocumentIndex` integration bridge, and persistent automatic backup (`data/artifacts/entities_backup/`); incrementally synchronized. |      
 | 2026-12-28 | Finalized Member 2 `EvidenceItem` contract on `feature/sarveswar-member-2-evidence-contract`: separated clinical `attributes` from `TECHNICAL_METADATA_KEYS`, added `evidence_from_document()` / `evidence_from_chunk()` adapters, added fail-closed `ABSTAIN` on missing clinical attributes, fixed `screen_response()` to report only actually released attributes, and added real Member 1 document/chunk-to-policy integration tests. |
+| 2026-12-29 | Implemented Phase 4 Document-Level Privacy Ledger, Phase 5 Entity-Level Privacy Ledger, Phase 6 Knowledge Graph, modular `src/multirag/accounting/` subpackages, standardized `data/artifacts/` output layout and defaults, and added Data Preparation and Artifact Generation guide. |
+| 2026-12-29 | Synchronized `docs/interfaces.md`, `docs/entity-schema.md`, `TASKS.md`, `src/multirag/privacy/README.md`, and `README.md` with verified source contracts (keeping `docs/rag-integration-guide.md` read-only). |
 
 Update this log and the relevant sections whenever project structure,
 dependencies, interfaces, setup commands or behavior change.

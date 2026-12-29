@@ -81,14 +81,81 @@ elevated exposure, combination rules, or ambiguous entity linking.
 4. Missing/empty clinical `attributes` (including passing Member 1's
    provenance-only `HealthcareDocument.metadata` without `attributes`) fail
    closed to **`ABSTAIN`** with `is_audit_complete=False` and rule
-   `missing_clinical_attributes_fail_closed`.
-5. Ambiguous entity links (`is_ambiguous_link=True`) escalate `MODERATE`+
-   attributes to at least `ambiguous_link_action` (`GENERALIZE` by default).
+   `missing_clinical_attributes_fail_closed`. Partially missing declared
+   provenance attributes (`expected_attributes` / `missing_attributes` from
+   `evidence_from_chunk()`) also fail closed to **`ABSTAIN`** with
+   `is_audit_complete=False` and rule
+   `incomplete_clinical_attributes_fail_closed`. *(This verifies declared
+   provenance availability, not text-span extraction inside free text.)*
+5. Entity link status handling (`EntityLinkStatus` mirror of
+   `multirag.entities.schema.LinkStatus` — zero cross-package import).
+   Precedence: `link_status` represents the primary/target entity status;
+   `entity_link_statuses` represents individual entity IDs; neither field
+   silently overrides the other. When multiple distinct or contradictory
+   statuses coexist, both are preserved for audit and unsafe blanket
+   escalation is avoided. Legacy `is_ambiguous_link=True` remains an
+   independent compatibility mechanism:
+   - `CONFIRMED`: normal evaluation with no link-status audit rule.
+   - `PROVISIONAL`: emits `provisional_entity_link`; audit-only by default
+     (`provisional_link_action=None`). Only `GENERALIZE`, `REDACT`, or
+     `ABSTAIN` are valid escalation actions (`ALLOW` is rejected). Escalates
+     `MODERATE`+ attributes only when `link_status=PROVISIONAL` and no
+     conflicting/mixed statuses are present. Never treated as `CONFIRMED`.
+   - `AMBIGUOUS`: emits `ambiguous_link_guard` (and `ambiguous_entity_link`
+     with escalation only when evaluating a single attribute with
+     non-mixed `link_status=AMBIGUOUS` or when legacy `is_ambiguous_link=True`
+     is set). Because `EvidenceItem` does not map individual `entity_id`s to
+     attribute names, mixed-status contexts and `evaluate_evidence()` without
+     `is_ambiguous_link=True` do **not** blanket-escalate unrelated clinical
+     attributes.
+   - `UNLINKED`: emits `unlinked_entity_mention` (audit-only; no automatic
+     escalation of unrelated attributes, no cross-record aggregation).
 6. Post-transformation sufficiency below `min_sufficiency` triggers `ABSTAIN`.
 7. `screen_response()` checks that no value protected by `REDACT`, `GENERALIZE`,
    or `ABSTAIN` is restored verbatim in draft LLM output, abstains on empty
    responses or leaked `ABSTAIN`-protected values, and reports only allowed
    attributes whose actual values appear in the final `screened_text`.
+
+## Structured Disclosure Provenance (`DisclosureRecord`)
+
+Every `PolicyDecision` and `ScreeningResult` carries an optional
+`disclosure_records: Tuple[DisclosureRecord, ...]` tuple tracing each
+evaluated attribute through `EvidenceItem → PolicyDecision → ScreeningResult`:
+
+- Fields: `attribute` (canonical name), `source_record_id`, `document_id`,
+  `chunk_id`, `entity_ids`, `applied_action`, `transformed_value`,
+  `released_in_response`, and `value_was_missing`.
+- **Policy approval vs. actual release & post-screening minimization:** On
+  pre-screening `PolicyDecision.disclosure_records`, `released_in_response` is
+  always `False` and `ALLOW` records temporarily retain their permitted value
+  in `transformed_value` so `screen_response()` can detect actual disclosure.
+  During `screen_response()`, `released_in_response` is computed first and
+  becomes `True` **only** on approved responses when an `ALLOW` value or a
+  concrete (non-placeholder) `GENERALIZE` value (such as `40-49`, `2023-Q2`,
+  `$20k-$30k`) is detected in `screened_text`. In the returned
+  `ScreeningResult.disclosure_records` (including early `ABSTAIN` paths),
+  `transformed_value` is cleared to `None` for `ALLOW` records so raw clinical
+  values do not survive post-screening, while concrete generalized values may
+  remain because they are already coarsened. Bracketed placeholder tokens
+  (e.g., `[HEALTHCARE_FACILITY]`, `[REDACTED_NAME]`), `REDACT`, `ABSTAIN`, and
+  missing values always report `released_in_response=False`.
+- **Overall `ABSTAIN` override:** On every `ABSTAIN` return path (missing or
+  incomplete clinical attributes, exposure threshold, combination rule, or
+  insufficient post-transform sufficiency), every `DisclosureRecord` uses
+  `applied_action=PrivacyAction.ABSTAIN`, `transformed_value=None`, and
+  `released_in_response=False`, even if an earlier per-attribute step selected
+  `ALLOW` or `GENERALIZE`.
+- **Conservative text-matching limitation:** Release detection uses literal
+  case-insensitive matching against `screened_text`, not character-level
+  citation spans. If two documents share the same transformed value and that
+  value appears once in the response, both records may be marked
+  `released_in_response=True`.
+- **Entity ownership:** `entity_ids` reflects the originating evidence's
+  `entity_ids` verbatim (`()` when unknown). Because `EvidenceItem` does not
+  map individual `entity_id`s to attribute names, ownership is never guessed.
+- **Backward compatibility & ledger guidance:** Flat `disclosed_attributes`
+  remains `ALLOW`-only for existing callers. Future document and entity
+  exposure ledgers should consume `ScreeningResult.disclosure_records`.
 
 ## Relationship to DP-MultiRAG Reference Repository
 
@@ -145,9 +212,10 @@ print(screened.screened_text, screened.disclosed_attributes)
 ## Module Structure
 
 - `models.py` — Enums, `TECHNICAL_METADATA_KEYS`, and dataclasses
-  (`SensitivityTier`, `PrivacyAction`, `AttributeRule`, `CombinationRule`,
-  `ExposureThresholds`, `ExposureContext`, `EvidenceItem`, `AttributeDecision`,
-  `PolicyDecision`, `ScreeningFinding`, `ScreeningResult`).
+  (`SensitivityTier`, `PrivacyAction`, `EntityLinkStatus`, `AttributeRule`,
+  `CombinationRule`, `ExposureThresholds`, `ExposureContext`, `EvidenceItem`,
+  `AttributeDecision`, `DisclosureRecord`, `PolicyDecision`,
+  `ScreeningFinding`, `ScreeningResult`).
 - `adapters.py` — Duck-typed helpers `evidence_from_document()` and
   `evidence_from_chunk()` mapping Member 1 documents/chunks into
   `EvidenceItem` while keeping clinical `attributes` separate from technical

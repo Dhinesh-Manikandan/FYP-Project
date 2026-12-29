@@ -78,25 +78,25 @@ decision must not silently become `ALLOW`.
 
 **Branch:** `feature/member-3-entity-accounting`
 
-1. [ ] Coordinate patient/document/entity ID contracts with Members 1 and 2.
+1. [x] Coordinate patient/document/entity ID contracts with Members 1 and 2.
 2. [x] Assess whether the dataset supports record linkage; document that
    synthetic names are not automatically unique patient identifiers.
 3. [x] Implement entity extraction and normalization behind a replaceable
    interface; record confidence and provenance for links.
-4. [ ] Implement document-level and entity-level ledgers with separate,
+4. [x] Implement document-level and entity-level ledgers with separate,
    inspectable accounting events.
-5. [ ] Track released attributes over turns and across documents for one
+5. [x] Track released attributes over turns and across documents for one
    linked entity; define configurable combination rules and thresholds.
-6. [ ] Build a knowledge graph only after entity and relation schemas are
+6. [x] Build a knowledge graph only after entity and relation schemas are
    agreed; avoid inventing patient links.
-7. [ ] Add tests for duplicate/ambiguous names, unlinked entities, cumulative
+7. [x] Add tests for duplicate/ambiguous names, unlinked entities, cumulative
    disclosure, ledger updates and reset/persistence behavior.
-8. [ ] Document accounting semantics and limitations in the README.
+8. [x] Document accounting semantics and limitations in the README.
 9. [x] Implement Member 1 ↔ Member 3 integration bridge (`RecordDocumentLink`,
    `DocumentChunkLink`, `ChunkAttributeLink`, `EntityDocumentIndex`,
    `build_entity_document_index()`, `require_attribute_match=True`).
 10. [x] Implement persistent automatic backup
-    (`data/intermediate/entities_backup/`) with rollback safety and synthetic
+    (`data/artifacts/entities_backup/`) with rollback safety and synthetic
     tests.
 
 **Acceptance:** the same confirmed entity referenced by multiple documents
@@ -128,7 +128,7 @@ approved response and ledger update are connected in the documented order.
 - [x] Merge the scaffold to `main`.
 - [x] Align and document Member 1 ↔ Member 3 IDs, `chunk_attributes.jsonl`,
       `EntityDocumentIndex`, and automatic backup contracts in `docs/`.
-- [ ] Agree and record shared IDs/contracts in `docs/`.
+- [x] Agree and record Member 1–3 shared IDs/contracts in `docs/` (`TurnRequest`/`TurnResponse` remain proposed pending Member 4).
 - [ ] Merge Member 1's schema and baseline retrieval.
 - [ ] Merge Member 2's policy interface and Member 3's ledger interface;
       resolve their shared event/action types before integration.
