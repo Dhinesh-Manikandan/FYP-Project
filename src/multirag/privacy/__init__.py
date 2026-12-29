@@ -1,7 +1,9 @@
 """Privacy policy, evidence transformation, and response screening (Member 2)."""
 
+from .adapters import evidence_from_chunk, evidence_from_document
 from .models import (
     ACTION_SEVERITY,
+    TECHNICAL_METADATA_KEYS,
     AttributeDecision,
     AttributeRule,
     CombinationRule,
@@ -44,7 +46,10 @@ __all__ = [
     "ScreeningFinding",
     "ScreeningResult",
     "SensitivityTier",
+    "TECHNICAL_METADATA_KEYS",
     "compute_sufficiency",
+    "evidence_from_chunk",
+    "evidence_from_document",
     "generalize_age",
     "generalize_billing",
     "generalize_blood_type",

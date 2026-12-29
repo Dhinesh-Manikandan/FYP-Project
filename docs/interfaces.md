@@ -199,10 +199,39 @@ CanonicalEntity:
   link_method: EXACT_CONTROLLED_VOCAB | EXACT_NORMALIZED
   link_confidence: float | None  # 1.0 for CONFIRMED; None for PROVISIONAL
 
+EvidenceItem:
+  document_id: str
+  text: str
+  metadata: Mapping[str, Any]            # Technical provenance only (TECHNICAL_METADATA_KEYS)
+  source_record_id: str | None
+  patient_id: str | None
+  entity_ids: tuple[str, ...]
+  chunk_id: str | None
+  attributes: Mapping[str, Any] | None   # Clinical/source attributes (required for release)
+
 PolicyDecision:
   action: ALLOW | GENERALIZE | REDACT | ABSTAIN
   released_text: str
   reason: str
+  document_id: str
+  chunk_id: str | None
+  source_record_id: str | None
+  entity_ids: tuple[str, ...]
+  exposure_score: float
+  sufficiency_score: float
+  disclosed_attributes: tuple[str, ...]
+  protected_values: tuple[tuple[str, str, str], ...]
+  is_audit_complete: bool
+
+ScreeningResult:
+  approved: bool
+  action: ALLOW | GENERALIZE | REDACT | ABSTAIN
+  original_text: str
+  screened_text: str
+  reason: str
+  findings: tuple[ScreeningFinding, ...]
+  disclosed_attributes: tuple[str, ...]  # Only allowed attributes present in screened_text
+  abstained: bool
 
 TurnRequest:
   query: str
@@ -214,6 +243,25 @@ TurnResponse:
   document_ids: list[str]
   entity_ids: list[str]
 ```
+
+### Privacy evidence & fail-closed constraints
+
+- **Clinical attributes vs technical metadata:** `TECHNICAL_METADATA_KEYS`
+  (`document_id`, `chunk_id`, `chunk_index`, `source_record_id`, `source_file`,
+  `source_row`, `dataset_version`, `patient_id`) are strictly excluded from
+  clinical policy evaluation.
+- **Adapter helpers:** `multirag.privacy.evidence_from_document()` and
+  `evidence_from_chunk()` map Member 1's `HealthcareDocument` /
+  `AttributedDocumentChunk` objects without coupling `multirag.privacy` to
+  `multirag.data`.
+- **Fail-closed on missing attributes:** If `EvidenceItem.resolved_attributes()`
+  is empty (e.g., provenance-only metadata was passed without clinical
+  `attributes`), `PrivacyPolicy.evaluate_evidence()` returns `ABSTAIN` with
+  `is_audit_complete=False` and rule
+  `missing_clinical_attributes_fail_closed`.
+- **Disclosed-attribute ledger accuracy:** `screen_response()` only includes
+  an attribute in `ScreeningResult.disclosed_attributes` if its allowed value
+  actually appears in the final `screened_text`.
 
 ### Integration constraints
 

@@ -74,12 +74,21 @@ elevated exposure, combination rules, or ambiguous entity linking.
 1. `unknown_attribute_action` cannot be configured to `ALLOW` (`ValueError`).
 2. Unknown/unmapped column names default to `REDACT` with explicit audit rule
    `unknown_attribute_fail_closed`.
-3. Ambiguous entity links (`is_ambiguous_link=True`) escalate `MODERATE`+
+3. Technical provenance keys (`TECHNICAL_METADATA_KEYS`: `document_id`,
+   `chunk_id`, `chunk_index`, `source_record_id`, `source_file`, `source_row`,
+   `dataset_version`, `patient_id`) are strictly separated from clinical
+   attributes and never evaluated as clinical fields.
+4. Missing/empty clinical `attributes` (including passing Member 1's
+   provenance-only `HealthcareDocument.metadata` without `attributes`) fail
+   closed to **`ABSTAIN`** with `is_audit_complete=False` and rule
+   `missing_clinical_attributes_fail_closed`.
+5. Ambiguous entity links (`is_ambiguous_link=True`) escalate `MODERATE`+
    attributes to at least `ambiguous_link_action` (`GENERALIZE` by default).
-4. Post-transformation sufficiency below `min_sufficiency` triggers `ABSTAIN`.
-5. `screen_response()` checks that no value protected by `REDACT`, `GENERALIZE`,
-   or `ABSTAIN` is restored verbatim in draft LLM output, and abstains on empty
-   responses or leaked `ABSTAIN`-protected values.
+6. Post-transformation sufficiency below `min_sufficiency` triggers `ABSTAIN`.
+7. `screen_response()` checks that no value protected by `REDACT`, `GENERALIZE`,
+   or `ABSTAIN` is restored verbatim in draft LLM output, abstains on empty
+   responses or leaked `ABSTAIN`-protected values, and reports only allowed
+   attributes whose actual values appear in the final `screened_text`.
 
 ## Relationship to DP-MultiRAG Reference Repository
 
@@ -135,15 +144,19 @@ print(screened.screened_text, screened.disclosed_attributes)
 
 ## Module Structure
 
-- `models.py` — Enums and dataclasses (`SensitivityTier`, `PrivacyAction`,
-  `AttributeRule`, `CombinationRule`, `ExposureThresholds`, `ExposureContext`,
-  `EvidenceItem`, `AttributeDecision`, `PolicyDecision`, `ScreeningFinding`,
-  `ScreeningResult`).
+- `models.py` — Enums, `TECHNICAL_METADATA_KEYS`, and dataclasses
+  (`SensitivityTier`, `PrivacyAction`, `AttributeRule`, `CombinationRule`,
+  `ExposureThresholds`, `ExposureContext`, `EvidenceItem`, `AttributeDecision`,
+  `PolicyDecision`, `ScreeningFinding`, `ScreeningResult`).
+- `adapters.py` — Duck-typed helpers `evidence_from_document()` and
+  `evidence_from_chunk()` mapping Member 1 documents/chunks into
+  `EvidenceItem` while keeping clinical `attributes` separate from technical
+  provenance `metadata`.
 - `default_policy.json` — Configurable JSON policy covering all 15 dataset
   attributes, cumulative thresholds, and combination rules.
 - `transformations.py` — Deterministic attribute generalizers, pseudonymizer,
   longest-first text scrubbing, and sufficiency scoring.
 - `policy.py` — `PrivacyPolicy`, `load_policy()`, `policy_from_dict()`,
-  attribute evaluation, and evidence evaluation.
-- `screening.py` — `screen_response()` for final pre-release verification and
-  common PII regex checks.
+  attribute evaluation, and fail-closed evidence evaluation.
+- `screening.py` — `screen_response()` for final pre-release verification,
+  common PII regex checks, and text-verified `disclosed_attributes` reporting.

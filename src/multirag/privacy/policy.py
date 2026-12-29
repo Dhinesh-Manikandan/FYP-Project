@@ -210,6 +210,26 @@ class PrivacyPolicy:
         ctx = exposure or ExposureContext()
         exp_score = self.compute_exposure_score(ctx)
         raw_attrs = evidence.resolved_attributes()
+        source_record_id = evidence.resolved_source_record_id()
+
+        # Fail closed if clinical/source attributes are missing or only provenance metadata was provided.
+        if not raw_attrs:
+            return PolicyDecision(
+                action=PrivacyAction.ABSTAIN,
+                released_text=self.abstain_message,
+                reason=(
+                    "Missing clinical attributes; failing closed to ABSTAIN "
+                    "rather than releasing unverified evidence text."
+                ),
+                document_id=evidence.document_id,
+                chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
+                entity_ids=evidence.entity_ids,
+                exposure_score=exp_score,
+                sufficiency_score=0.0,
+                triggered_rules=("missing_clinical_attributes_fail_closed",),
+                is_audit_complete=False,
+            )
 
         # Hard abstain if global exposure crosses abstain threshold.
         if exp_score >= self.thresholds.abstain_threshold:
@@ -222,6 +242,7 @@ class PrivacyPolicy:
                 ),
                 document_id=evidence.document_id,
                 chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
                 entity_ids=evidence.entity_ids,
                 exposure_score=exp_score,
                 sufficiency_score=0.0,
@@ -277,6 +298,7 @@ class PrivacyPolicy:
                 reason="; ".join(reason_parts) or "Combination rule required ABSTAIN.",
                 document_id=evidence.document_id,
                 chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
                 entity_ids=evidence.entity_ids,
                 exposure_score=exp_score,
                 sufficiency_score=0.0,
@@ -396,6 +418,7 @@ class PrivacyPolicy:
                 reason="; ".join(reason_parts),
                 document_id=evidence.document_id,
                 chunk_id=evidence.chunk_id,
+                source_record_id=source_record_id,
                 entity_ids=evidence.entity_ids,
                 exposure_score=exp_score,
                 sufficiency_score=sufficiency,
@@ -429,6 +452,7 @@ class PrivacyPolicy:
             reason="; ".join(reason_parts),
             document_id=evidence.document_id,
             chunk_id=evidence.chunk_id,
+            source_record_id=source_record_id,
             entity_ids=evidence.entity_ids,
             exposure_score=exp_score,
             sufficiency_score=sufficiency,
