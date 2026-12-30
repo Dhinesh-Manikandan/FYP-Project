@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
 
@@ -123,17 +124,175 @@ class EntityLinkStatus(str, Enum):
     UNLINKED = "UNLINKED"
 
 
+_VALID_ENTITY_TYPES: FrozenSet[str] = frozenset(
+    {
+        "PATIENT",
+        "DOCTOR",
+        "HOSPITAL",
+        "DIAGNOSIS",
+        "MEDICATION",
+        "INSURANCE_PROVIDER",
+    }
+)
+
+_VALID_RESOLUTION_STATUSES: FrozenSet[str] = frozenset(
+    {
+        "RESOLVED",
+        "NO_OCCURRENCE",
+        "MULTI_MATCH_AMBIGUOUS",
+        "MISSING_SOURCE_RECORD_ID",
+    }
+)
+
+
+@dataclass(frozen=True)
+class AttributeExposureContext:
+    """Per-attribute entity attribution and partitioned exposure history.
+
+    Privacy-side contract with zero imports from ``multirag.entities`` or
+    ``multirag.accounting``. Keeps ``CONFIRMED`` concept-level, ``PROVISIONAL``,
+    ``AMBIGUOUS``, ``UNLINKED``, and unattributed histories strictly isolated.
+
+    Application-level heuristic exposure only; NOT a formal Differential
+    Privacy guarantee.
+    """
+
+    occurrence_id: Optional[str] = None
+    entity_id: Optional[str] = None
+    entity_type: Optional[str] = None
+    link_status: Optional[EntityLinkStatus] = None
+    resolution_status: str = "RESOLVED"
+    entity_exposure: float = 0.0
+    previously_disclosed_attributes: FrozenSet[str] = field(default_factory=frozenset)
+
+    def __post_init__(self) -> None:
+        for id_field in ("occurrence_id", "entity_id"):
+            val = getattr(self, id_field)
+            if val is not None and (not isinstance(val, str) or not val.strip()):
+                raise ValueError(
+                    f"AttributeExposureContext.{id_field} must be None or a non-empty string"
+                )
+
+        if self.entity_type is not None:
+            if not isinstance(self.entity_type, str) or not self.entity_type.strip():
+                raise ValueError(
+                    "AttributeExposureContext.entity_type must be None or a non-empty string"
+                )
+            if self.entity_type not in _VALID_ENTITY_TYPES:
+                raise ValueError(
+                    f"AttributeExposureContext.entity_type must be one of "
+                    f"{sorted(_VALID_ENTITY_TYPES)}, got {self.entity_type!r}"
+                )
+
+        if self.link_status is not None and not isinstance(
+            self.link_status, EntityLinkStatus
+        ):
+            raise TypeError(
+                "AttributeExposureContext.link_status must be None or an "
+                f"EntityLinkStatus instance, got {type(self.link_status).__name__}"
+            )
+
+        if (
+            not isinstance(self.resolution_status, str)
+            or self.resolution_status not in _VALID_RESOLUTION_STATUSES
+        ):
+            raise ValueError(
+                "AttributeExposureContext.resolution_status must be one of "
+                f"{sorted(_VALID_RESOLUTION_STATUSES)}, got {self.resolution_status!r}"
+            )
+
+        if isinstance(self.entity_exposure, bool) or not isinstance(
+            self.entity_exposure, (int, float)
+        ):
+            raise TypeError(
+                "AttributeExposureContext.entity_exposure must be a finite "
+                f"non-negative number, got {type(self.entity_exposure).__name__}"
+            )
+        exp_val = float(self.entity_exposure)
+        if not math.isfinite(exp_val) or exp_val < 0.0:
+            raise ValueError(
+                "AttributeExposureContext.entity_exposure must be finite and >= 0.0, "
+                f"got {self.entity_exposure!r}"
+            )
+        object.__setattr__(self, "entity_exposure", exp_val)
+
+        if isinstance(self.previously_disclosed_attributes, (str, bytes)):
+            raise TypeError(
+                "AttributeExposureContext.previously_disclosed_attributes must be "
+                "a collection of non-empty strings, not str/bytes"
+            )
+        prior_attrs: list[str] = []
+        for item in self.previously_disclosed_attributes:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    "AttributeExposureContext.previously_disclosed_attributes "
+                    "entries must be non-empty strings"
+                )
+            prior_attrs.append(item)
+        object.__setattr__(
+            self, "previously_disclosed_attributes", frozenset(prior_attrs)
+        )
+
+        # Identity and resolution invariants.
+        if self.entity_type == "PATIENT" and self.entity_id is not None:
+            raise ValueError(
+                "PATIENT must never carry a canonical entity_id"
+            )
+
+        if self.resolution_status != "RESOLVED":
+            if (
+                self.link_status is not None
+                or self.entity_id is not None
+                or self.occurrence_id is not None
+                or self.entity_type is not None
+            ):
+                raise ValueError(
+                    f"Unresolved AttributeExposureContext ({self.resolution_status}) "
+                    "must not carry entity_id, occurrence_id, entity_type, or link_status"
+                )
+            return
+
+        if self.link_status is None:
+            raise ValueError(
+                "AttributeExposureContext with resolution_status='RESOLVED' "
+                "requires a non-None link_status"
+            )
+
+        if self.link_status in (
+            EntityLinkStatus.CONFIRMED,
+            EntityLinkStatus.PROVISIONAL,
+        ):
+            if self.entity_id is None:
+                raise ValueError(
+                    f"AttributeExposureContext with link_status={self.link_status.value} "
+                    "requires a non-empty entity_id"
+                )
+            if self.entity_type == "PATIENT":
+                raise ValueError(
+                    f"PATIENT cannot have link_status={self.link_status.value}"
+                )
+        elif self.entity_id is not None:
+            raise ValueError(
+                f"AttributeExposureContext with link_status={self.link_status.value} "
+                "must have entity_id=None"
+            )
+
+
 @dataclass(frozen=True)
 class ExposureContext:
     """Cumulative exposure state supplied by accounting/ledger components.
 
     Status precedence contract:
-    - ``link_status`` represents the primary/target entity status.
-    - ``entity_link_statuses`` represents statuses for individual entity IDs.
-    - Neither field silently overrides the other. When multiple distinct or
-      contradictory statuses are present across both fields, callers preserve
-      both for audit and avoid unsafe blanket escalation.
-    - ``is_ambiguous_link`` remains an independent legacy compatibility flag.
+    - When ``attribute_contexts`` is populated, each attribute uses its own
+      ``AttributeExposureContext`` (``link_status``, ``entity_exposure``, and
+      partitioned history) with zero bleed into sibling attributes.
+    - When ``attribute_contexts`` is empty (legacy callers):
+      - ``link_status`` represents the primary/target entity status.
+      - ``entity_link_statuses`` represents statuses for individual entity IDs.
+      - Neither field silently overrides the other. When multiple distinct or
+        contradictory statuses are present across both fields, callers preserve
+        both for audit and avoid unsafe blanket escalation.
+      - ``is_ambiguous_link`` remains an independent legacy compatibility flag.
     """
 
     document_exposure: float = 0.0
@@ -143,6 +302,9 @@ class ExposureContext:
     is_ambiguous_link: bool = False
     link_status: Optional[EntityLinkStatus] = None
     entity_link_statuses: Mapping[str, EntityLinkStatus] = field(default_factory=dict)
+    attribute_contexts: Mapping[str, AttributeExposureContext] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         if self.document_exposure < 0.0 or self.entity_exposure < 0.0:
@@ -175,6 +337,26 @@ class ExposureContext:
                 )
             copied[entity_id] = status
         object.__setattr__(self, "entity_link_statuses", MappingProxyType(copied))
+
+        if isinstance(self.attribute_contexts, (str, bytes)) or not isinstance(
+            self.attribute_contexts, Mapping
+        ):
+            raise TypeError(
+                "attribute_contexts must be a Mapping[str, AttributeExposureContext]"
+            )
+        copied_attrs: Dict[str, AttributeExposureContext] = {}
+        for attr_name, attr_ctx in self.attribute_contexts.items():
+            if not isinstance(attr_name, str) or not attr_name.strip():
+                raise ValueError(
+                    "attribute_contexts keys must be non-empty strings"
+                )
+            if not isinstance(attr_ctx, AttributeExposureContext):
+                raise TypeError(
+                    f"attribute_contexts value for {attr_name!r} must be an "
+                    f"AttributeExposureContext instance, got {type(attr_ctx).__name__}"
+                )
+            copied_attrs[attr_name] = attr_ctx
+        object.__setattr__(self, "attribute_contexts", MappingProxyType(copied_attrs))
 
     @property
     def has_ambiguous_link(self) -> bool:

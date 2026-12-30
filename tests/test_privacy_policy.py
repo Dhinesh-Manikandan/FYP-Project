@@ -1697,3 +1697,222 @@ def test_disclosure_provenance_all_abstain_paths_override_and_preserve_provenanc
     assert allow_after.transformed_value is None
     assert allow_after.released_in_response is False
     assert dec_allow.disclosure_records[0].transformed_value == "Diabetes"
+
+
+# ---------------------------------------------------------------------------
+# Per-attribute entity exposure context tests
+# ---------------------------------------------------------------------------
+
+
+def test_attribute_exposure_context_validation_and_immutability():
+    from multirag.privacy import AttributeExposureContext
+
+    confirmed = AttributeExposureContext(
+        occurrence_id="OCC_1",
+        entity_id="ENT_DIAG_1",
+        entity_type="DIAGNOSIS",
+        link_status=EntityLinkStatus.CONFIRMED,
+        resolution_status="RESOLVED",
+        entity_exposure=0.2,
+        previously_disclosed_attributes=["Medical Condition"],
+    )
+    assert isinstance(confirmed.previously_disclosed_attributes, frozenset)
+    with pytest.raises(AttributeError):
+        confirmed.entity_exposure = 0.9  # type: ignore[misc]
+
+    # Exposure validation: reject bool, negative, NaN, inf.
+    for bad_exp in (-0.01, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            AttributeExposureContext(
+                entity_id="ENT_DIAG_1",
+                entity_type="DIAGNOSIS",
+                link_status=EntityLinkStatus.CONFIRMED,
+                entity_exposure=bad_exp,
+            )
+    with pytest.raises(TypeError):
+        AttributeExposureContext(
+            entity_id="ENT_DIAG_1",
+            entity_type="DIAGNOSIS",
+            link_status=EntityLinkStatus.CONFIRMED,
+            entity_exposure=True,  # type: ignore[arg-type]
+        )
+
+    # PATIENT must never carry canonical entity_id or CONFIRMED/PROVISIONAL status.
+    with pytest.raises(ValueError):
+        AttributeExposureContext(
+            occurrence_id="OCC_PAT",
+            entity_id="ENT_PAT_1",
+            entity_type="PATIENT",
+            link_status=EntityLinkStatus.UNLINKED,
+        )
+    with pytest.raises(ValueError):
+        AttributeExposureContext(
+            occurrence_id="OCC_PAT",
+            entity_id="ENT_PAT_1",
+            entity_type="PATIENT",
+            link_status=EntityLinkStatus.CONFIRMED,
+        )
+
+    # AMBIGUOUS / UNLINKED must never carry canonical entity_id.
+    for occ_status in (EntityLinkStatus.AMBIGUOUS, EntityLinkStatus.UNLINKED):
+        with pytest.raises(ValueError):
+            AttributeExposureContext(
+                occurrence_id="OCC_1",
+                entity_id="ENT_1",
+                entity_type="PATIENT",
+                link_status=occ_status,
+            )
+
+    # CONFIRMED / PROVISIONAL must carry entity_id.
+    for ent_status in (EntityLinkStatus.CONFIRMED, EntityLinkStatus.PROVISIONAL):
+        with pytest.raises(ValueError):
+            AttributeExposureContext(
+                occurrence_id="OCC_1",
+                entity_id=None,
+                entity_type="DOCTOR",
+                link_status=ent_status,
+            )
+
+    # Unresolved attribution must not fabricate identity or link status.
+    with pytest.raises(ValueError):
+        AttributeExposureContext(
+            entity_id="ENT_DIAG_1",
+            resolution_status="NO_OCCURRENCE",
+        )
+    with pytest.raises(ValueError):
+        AttributeExposureContext(
+            link_status=EntityLinkStatus.CONFIRMED,
+            entity_id="ENT_DIAG_1",
+            resolution_status="MULTI_MATCH_AMBIGUOUS",
+        )
+
+    # RESOLVED requires non-None link_status.
+    with pytest.raises(ValueError):
+        AttributeExposureContext(resolution_status="RESOLVED", link_status=None)
+
+    # Strict enum validation & bare str/bytes rejection.
+    with pytest.raises(TypeError):
+        AttributeExposureContext(
+            entity_id="ENT_DIAG_1",
+            entity_type="DIAGNOSIS",
+            link_status="CONFIRMED",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError):
+        AttributeExposureContext(
+            entity_id="ENT_DIAG_1",
+            entity_type="DIAGNOSIS",
+            link_status=EntityLinkStatus.CONFIRMED,
+            previously_disclosed_attributes="Medical Condition",  # type: ignore[arg-type]
+        )
+
+
+def test_exposure_context_attribute_contexts_immutability_and_positional_compat():
+    from multirag.privacy import AttributeExposureContext
+
+    # Existing positional constructor remains completely compatible.
+    legacy = ExposureContext(
+        0.1,
+        0.2,
+        1,
+        frozenset({"Age"}),
+        True,
+        EntityLinkStatus.AMBIGUOUS,
+        {"ENT_1": EntityLinkStatus.AMBIGUOUS},
+    )
+    assert legacy.attribute_contexts == {}
+
+    attr_ctx = AttributeExposureContext(
+        occurrence_id="OCC_1",
+        entity_id="ENT_DIAG_1",
+        entity_type="DIAGNOSIS",
+        link_status=EntityLinkStatus.CONFIRMED,
+    )
+    ctx = ExposureContext(attribute_contexts={"Medical Condition": attr_ctx})
+    with pytest.raises(TypeError):
+        ctx.attribute_contexts["Age"] = attr_ctx  # type: ignore[index]
+
+    with pytest.raises(TypeError):
+        ExposureContext(attribute_contexts={"Medical Condition": "bad"})  # type: ignore[dict-item]
+    with pytest.raises(ValueError):
+        ExposureContext(attribute_contexts={"   ": attr_ctx})
+
+
+def test_per_attribute_context_isolates_statuses_and_preserves_legacy_mode(
+    policy: PrivacyPolicy,
+):
+    from multirag.privacy import AttributeExposureContext
+
+    raw = policy.to_dict()
+    raw["provisional_link_action"] = "GENERALIZE"
+    prov_policy = policy_from_dict(raw)
+
+    # Mixed evidence: PROVISIONAL Doctor + CONFIRMED Diagnosis + UNLINKED Patient + unattributed Age.
+    # Only Doctor gets PROVISIONAL escalation; Diagnosis stays ALLOW; high flat entity_exposure
+    # scalar on ExposureContext must NOT bleed when attribute_contexts is populated.
+    evidence = EvidenceItem(
+        document_id="DOC_MIXED_ATTR",
+        source_record_id="healthcare-v2-row-000001",
+        text="Name: Alex Rivera\nDoctor: Dr. Lee\nMedical Condition: Diabetes\nAge: 42",
+        attributes={
+            "Name": "Alex Rivera",
+            "Doctor": "Dr. Lee",
+            "Medical Condition": "Diabetes",
+            "Age": "42",
+        },
+    )
+    # Give Doctor a high entity_exposure and Diagnosis zero.
+    ctx = ExposureContext(
+        document_exposure=0.0,
+        entity_exposure=0.95,  # Must be ignored when attribute_contexts is populated
+        is_ambiguous_link=True,  # Per-attribute link_status takes precedence when populated
+        attribute_contexts={
+            "Name": AttributeExposureContext(
+                occurrence_id="OCC_PAT",
+                entity_id=None,
+                entity_type="PATIENT",
+                link_status=EntityLinkStatus.UNLINKED,
+                entity_exposure=0.0,
+            ),
+            "Doctor": AttributeExposureContext(
+                occurrence_id="OCC_DOC",
+                entity_id="ENT_DOC_1",
+                entity_type="DOCTOR",
+                link_status=EntityLinkStatus.PROVISIONAL,
+                entity_exposure=0.80,
+            ),
+            "Medical Condition": AttributeExposureContext(
+                occurrence_id="OCC_DIAG",
+                entity_id="ENT_DIAG_1",
+                entity_type="DIAGNOSIS",
+                link_status=EntityLinkStatus.CONFIRMED,
+                entity_exposure=0.0,
+                # Concept-level prior attribute must NOT trigger patient combination rules.
+                previously_disclosed_attributes=frozenset(
+                    {"Billing Amount", "Insurance Provider", "Room Number"}
+                ),
+            ),
+        },
+    )
+    decision = prov_policy.evaluate_evidence(evidence, ctx)
+    by_attr = {d.canonical_name: d for d in decision.attribute_decisions}
+
+    assert by_attr["Medical Condition"].action == PrivacyAction.ALLOW
+    assert "provisional_entity_link" not in by_attr["Medical Condition"].triggered_rules
+    assert "ambiguous_entity_link" not in by_attr["Medical Condition"].triggered_rules
+    assert by_attr["Doctor"].action == PrivacyAction.REDACT  # 0.80 * 0.85 = 0.68 >= 0.65
+    assert "provisional_entity_link" in by_attr["Doctor"].triggered_rules
+    assert by_attr["Name"].action == PrivacyAction.REDACT
+    assert "unlinked_entity_mention" in by_attr["Name"].triggered_rules
+    # Age omitted from attribute_contexts => treated as unattributed (0.0 entity exposure, base GENERALIZE).
+    assert by_attr["Age"].action == PrivacyAction.GENERALIZE
+    assert "unattributed_exposure_context" in by_attr["Age"].triggered_rules
+    assert "combo:identity_financial_reconstruction" not in decision.triggered_rules
+
+    # Empty attribute_contexts preserves legacy blanket is_ambiguous_link=True escalation.
+    legacy_dec = prov_policy.evaluate_evidence(
+        evidence,
+        ExposureContext(document_exposure=0.0, entity_exposure=0.0, is_ambiguous_link=True),
+    )
+    legacy_by_attr = {d.canonical_name: d for d in legacy_dec.attribute_decisions}
+    assert legacy_by_attr["Medical Condition"].action == PrivacyAction.GENERALIZE
+    assert "ambiguous_entity_link" in legacy_by_attr["Medical Condition"].triggered_rules

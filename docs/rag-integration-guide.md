@@ -424,7 +424,7 @@ Future pipeline code **must** uphold all of the following:
 ---
 
 ## 7. Integration Checklist for RAG Pipeline Developers
-
+- [ ] Validate startup dependencies and artifact compatibility: ensure the dataset version is consistent across processed data, entity artifacts, knowledge graph, and ledgers; load required components once at startup and fail clearly when required artifacts are missing or incompatible.
 - [ ] Implement `src/multirag/conversation/` (history store, turn IDs, query rewriting).
 - [ ] Implement `src/multirag/generation/` (LLM adapter consuming approved `PolicyDecision.released_text` only).
 - [ ] Implement `src/multirag/pipeline/` wiring startup loading (Section 4.1) and per-turn flow (Sections 4.2–4.6).
@@ -434,9 +434,13 @@ Future pipeline code **must** uphold all of the following:
 - [ ] Assemble final LLM context exclusively from scrubbed `PolicyDecision.released_text` entries (exclude `ABSTAIN`, never reintroduce raw chunk text), and pass **all** evaluated decisions into `screen_response()`.
 - [ ] Pass deterministic `idempotency_key=f"{conversation_id}:{turn_id}"` on every `record_screening_result()` call (preserving `disclosure_records` ordering on retries).
 - [ ] Add end-to-end multi-turn integration tests covering: `ALLOW`/`GENERALIZE`/`REDACT`/`ABSTAIN`, early `ABSTAIN`, `PATIENT` `entity_id=None`, `PROVISIONAL` vs `CONFIRMED` isolation, zero cross-entity exposure mixing, crash catch-up via `replay_from_document_store()`, and zero sensitive data in persisted ledgers/graph.
+- [ ] Integrate the numeric exposure cost model: Replace ZeroExposureCostModel with an agreed exposure cost model, defining per-action exposure deltas (ALLOW, GENERALIZE, REDACT, ABSTAIN) and repeat-disclosure behavior. Keep the zero-cost implementation until the cost rules are finalized.
+- [ ] Wire policy attribute canonicalization: When calling EntityPrivacyLedger.build_attribute_contexts(), pass the existing Privacy Policy canonicalizer (e.g., lambda name: policy.get_attribute_rule(name)[0].name) so raw policy aliases resolve to canonical dataset attribute names before entity attribution lookup.
 - [ ] Keep all existing Phase 1–6 tests green alongside the new pipeline tests.
 
 ---
+
+
 
 ## 8. Related Documents
 

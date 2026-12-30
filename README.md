@@ -172,7 +172,12 @@ preparation), install `python -m pip install -e ".[dev,embeddings]"`.
 
 - **Source:** [Healthcare Dataset on Kaggle](https://www.kaggle.com/datasets/prasad22/healthcare-dataset) (synthetic data generated using Faker).
 - **Expected local file and path:** `data/raw/healthcare_dataset.csv` (Git-ignored; do not commit raw data).
-- **How to obtain:** Open the Kaggle dataset page, sign in with a Kaggle account, download the dataset archive (version 2), and extract `healthcare_dataset.csv` into `data/raw/`. (If using an alternative programmatic downloader such as a Kaggle API client, configure your own Kaggle API credentials separately; no download script is bundled in this repository.)
+- **How to obtain (automatic):** After installing project dependencies (`python -m pip install -e ".[dev]"`), run:
+  ```powershell
+  python -m multirag download-dataset
+  ```
+  This uses `kagglehub` to download the public dataset without configuring Kaggle API credentials (provided public access remains available) and copies `healthcare_dataset.csv` into `data/raw/healthcare_dataset.csv`. If a valid non-empty CSV already exists there, the command skips downloading without overwriting it. Continue with the generation commands in Step 4 below.
+- **How to obtain (manual fallback):** Open the Kaggle dataset page, sign in with a Kaggle account, download the dataset archive (version 2), and extract `healthcare_dataset.csv` into `data/raw/`.
 - **License and usage:** The Kaggle page lists the license as **CC0**. Retain dataset attribution in project documentation and reports, and do not treat `Name` as a unique patient identifier.
 
 ### 4. Exact generation commands (in execution order)

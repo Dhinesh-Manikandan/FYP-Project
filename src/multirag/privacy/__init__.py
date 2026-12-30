@@ -5,6 +5,7 @@ from .models import (
     ACTION_SEVERITY,
     TECHNICAL_METADATA_KEYS,
     AttributeDecision,
+    AttributeExposureContext,
     AttributeRule,
     CombinationRule,
     DisclosureRecord,
@@ -36,6 +37,7 @@ from .transformations import (
 __all__ = [
     "ACTION_SEVERITY",
     "AttributeDecision",
+    "AttributeExposureContext",
     "AttributeRule",
     "CombinationRule",
     "DEFAULT_POLICY_PATH",

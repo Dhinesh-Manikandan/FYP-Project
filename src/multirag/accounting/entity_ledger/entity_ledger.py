@@ -26,6 +26,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Callable, Iterable
 
+from multirag.privacy.models import AttributeExposureContext, EntityLinkStatus
+
 from .attribution import EntityAttributionResolver
 from .models import (
     AttributeEntityAttribution,
@@ -364,6 +366,133 @@ class EntityPrivacyLedger:
                 entity_id=None,
             )
         return state
+
+    def build_attribute_contexts(
+        self,
+        dataset_version: str,
+        source_record_id: str | None,
+        attributes: Iterable[str],
+        *,
+        policy_canonicalizer: Callable[[str], str] | None = None,
+    ) -> dict[str, AttributeExposureContext]:
+        """Build read-only per-attribute entity exposure contexts.
+
+        Resolves each requested attribute strictly from persisted
+        ``EntityOccurrence`` ownership via ``self._resolver.resolve()`` and
+        reads only the matching partitioned state:
+        - ``CONFIRMED`` -> ``get_entity_state()`` (vocabulary concept only;
+          never treated as individual patient identity)
+        - ``PROVISIONAL`` -> ``get_provisional_state()``
+        - ``AMBIGUOUS`` / ``UNLINKED`` -> ``get_occurrence_state()``
+        - ``UNATTRIBUTED`` / missing / multi-match -> empty unattributed context
+
+        Never writes to the Entity Ledger and never borrows another
+        attribute's entity history. Pass ``policy_canonicalizer`` (e.g.,
+        ``lambda name: policy.get_attribute_rule(name)[0].name``) to resolve
+        policy aliases deterministically before attribution lookup.
+        """
+        clean_version = require_non_empty_str(dataset_version, "dataset_version")
+        if isinstance(attributes, (str, bytes)):
+            raise TypeError(
+                "attributes must be an iterable of attribute name strings, "
+                f"not {type(attributes).__name__}."
+            )
+
+        contexts: dict[str, AttributeExposureContext] = {}
+        for attr_name in attributes:
+            clean_attr = require_non_empty_str(attr_name, "attribute")
+            lookup_attr = (
+                require_non_empty_str(
+                    policy_canonicalizer(clean_attr),
+                    "canonicalized attribute",
+                )
+                if policy_canonicalizer is not None
+                else clean_attr
+            )
+            attributions = self._resolver.resolve(
+                clean_version, source_record_id, lookup_attr
+            )
+            if len(attributions) != 1:
+                res_status = (
+                    "MULTI_MATCH_AMBIGUOUS"
+                    if len(attributions) > 1
+                    else "NO_OCCURRENCE"
+                )
+                contexts[clean_attr] = AttributeExposureContext(
+                    occurrence_id=None,
+                    entity_id=None,
+                    entity_type=None,
+                    link_status=None,
+                    resolution_status=res_status,
+                    entity_exposure=0.0,
+                    previously_disclosed_attributes=frozenset(),
+                )
+                continue
+
+            attribution = attributions[0]
+            if (
+                attribution.link_status == "UNATTRIBUTED"
+                or attribution.resolution_status != "RESOLVED"
+            ):
+                contexts[clean_attr] = AttributeExposureContext(
+                    occurrence_id=None,
+                    entity_id=None,
+                    entity_type=None,
+                    link_status=None,
+                    resolution_status=attribution.resolution_status,
+                    entity_exposure=0.0,
+                    previously_disclosed_attributes=frozenset(),
+                )
+                continue
+
+            if attribution.link_status == "CONFIRMED":
+                assert attribution.entity_id is not None
+                state = self.get_entity_state(
+                    attribution.entity_id,
+                    dataset_version=clean_version,
+                )
+                contexts[clean_attr] = AttributeExposureContext(
+                    occurrence_id=attribution.occurrence_id,
+                    entity_id=attribution.entity_id,
+                    entity_type=attribution.entity_type,
+                    link_status=EntityLinkStatus.CONFIRMED,
+                    resolution_status=attribution.resolution_status,
+                    entity_exposure=state.cumulative_exposure,
+                    previously_disclosed_attributes=state.released_attributes,
+                )
+            elif attribution.link_status == "PROVISIONAL":
+                assert attribution.entity_id is not None
+                state = self.get_provisional_state(
+                    attribution.entity_id,
+                    dataset_version=clean_version,
+                )
+                contexts[clean_attr] = AttributeExposureContext(
+                    occurrence_id=attribution.occurrence_id,
+                    entity_id=attribution.entity_id,
+                    entity_type=attribution.entity_type,
+                    link_status=EntityLinkStatus.PROVISIONAL,
+                    resolution_status=attribution.resolution_status,
+                    entity_exposure=state.cumulative_exposure,
+                    previously_disclosed_attributes=state.released_attributes,
+                )
+            else:
+                assert attribution.occurrence_id is not None
+                state = self.get_occurrence_state(
+                    attribution.occurrence_id,
+                    dataset_version=clean_version,
+                    link_status=attribution.link_status,
+                )
+                contexts[clean_attr] = AttributeExposureContext(
+                    occurrence_id=attribution.occurrence_id,
+                    entity_id=None,
+                    entity_type=attribution.entity_type,
+                    link_status=EntityLinkStatus(attribution.link_status),
+                    resolution_status=attribution.resolution_status,
+                    entity_exposure=state.cumulative_exposure,
+                    previously_disclosed_attributes=state.released_attributes,
+                )
+
+        return contexts
 
     def get_history(
         self,
