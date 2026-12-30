@@ -510,7 +510,7 @@ class JsonlEntityStore:
     ``manifest.json``), those five files are also copied and validated in a
     temporary sibling staging directory and rotated into ``backup_dir``
     (defaulting to the sibling ``<output_dir.name>_backup`` directory, e.g.
-    ``data/intermediate/entities_backup/``). Only the single immediately
+    ``data/artifacts/entities_backup/``). Only the single immediately
     previous valid generation is retained.
 
     If any ``os.replace()`` fails during active-generation promotion, replaced

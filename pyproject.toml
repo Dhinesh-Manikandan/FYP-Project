@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Cross-entity-aware privacy controls for multi-turn healthcare RAG."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["faiss-cpu>=1.16.1"]
+dependencies = ["faiss-cpu>=1.16.1", "kagglehub"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

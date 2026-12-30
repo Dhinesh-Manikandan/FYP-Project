@@ -1,0 +1,68 @@
+"""Privacy-safe, provenance-preserving Knowledge Graph (Phase 6A-6D)."""
+
+from .graph import (
+    CoOccurrenceRelation,
+    KnowledgeGraph,
+    build_and_save_knowledge_graph,
+    load_knowledge_graph,
+)
+from .graph_builder import GraphBuildResult, build_knowledge_graph
+from .graph_schema import (
+    ALL_LINK_STATUSES,
+    CANONICAL_ENTITY_TYPES,
+    CANONICAL_LINK_STATUSES,
+    EDGE_ENDPOINT_RULES,
+    ENTITY_TYPES,
+    FORBIDDEN_PROPERTY_KEYS,
+    GRAPH_SCHEMA_VERSION,
+    LINK_METHODS,
+    OCCURRENCE_ONLY_LINK_STATUSES,
+    EdgeType,
+    GraphEdge,
+    GraphError,
+    GraphManifest,
+    GraphNode,
+    NodeType,
+    make_graph_edge_id,
+    make_graph_node_id,
+    validate_graph_invariants,
+)
+from .graph_storage import (
+    GRAPH_EDGES_FILENAME,
+    GRAPH_MANIFEST_FILENAME,
+    GRAPH_NODES_FILENAME,
+    GraphStore,
+    JsonlGraphStore,
+)
+
+__all__ = [
+    "ALL_LINK_STATUSES",
+    "CANONICAL_ENTITY_TYPES",
+    "CANONICAL_LINK_STATUSES",
+    "CoOccurrenceRelation",
+    "EDGE_ENDPOINT_RULES",
+    "ENTITY_TYPES",
+    "EdgeType",
+    "FORBIDDEN_PROPERTY_KEYS",
+    "GRAPH_EDGES_FILENAME",
+    "GRAPH_MANIFEST_FILENAME",
+    "GRAPH_NODES_FILENAME",
+    "GRAPH_SCHEMA_VERSION",
+    "GraphBuildResult",
+    "GraphEdge",
+    "GraphError",
+    "GraphManifest",
+    "GraphNode",
+    "GraphStore",
+    "JsonlGraphStore",
+    "KnowledgeGraph",
+    "LINK_METHODS",
+    "NodeType",
+    "OCCURRENCE_ONLY_LINK_STATUSES",
+    "build_and_save_knowledge_graph",
+    "build_knowledge_graph",
+    "load_knowledge_graph",
+    "make_graph_edge_id",
+    "make_graph_node_id",
+    "validate_graph_invariants",
+]

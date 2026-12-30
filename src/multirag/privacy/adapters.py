@@ -32,6 +32,8 @@ def evidence_from_document(
     attributes: Optional[Mapping[str, Any]] = None,
     entity_ids: Tuple[str, ...] = (),
     chunk_id: Optional[str] = None,
+    expected_attributes: Tuple[str, ...] = (),
+    missing_attributes: Tuple[str, ...] = (),
 ) -> EvidenceItem:
     """Build an ``EvidenceItem`` from a ``HealthcareDocument`` or ``DocumentChunk``.
 
@@ -52,6 +54,16 @@ def evidence_from_document(
     resolved_source_record_id = _optional_str(tech_metadata.get("source_record_id"))
     resolved_patient_id = _optional_str(tech_metadata.get("patient_id"))
     resolved_attrs: Mapping[str, Any] = {} if attributes is None else dict(attributes)
+    clean_expected = tuple(
+        dict.fromkeys(
+            attr for attr in expected_attributes if attr not in TECHNICAL_METADATA_KEYS
+        )
+    )
+    clean_missing = tuple(
+        dict.fromkeys(
+            attr for attr in missing_attributes if attr not in TECHNICAL_METADATA_KEYS
+        )
+    )
 
     return EvidenceItem(
         document_id=doc_id,
@@ -62,6 +74,8 @@ def evidence_from_document(
         text=str(getattr(document, "text", "")),
         metadata=tech_metadata,
         attributes=resolved_attrs,
+        expected_attributes=clean_expected,
+        missing_attributes=clean_missing,
     )
 
 
@@ -75,24 +89,37 @@ def evidence_from_chunk(
 
     Maps only the chunk's owning ``source_attributes`` from ``record_fields``
     into ``EvidenceItem.attributes`` while preserving full technical provenance.
+    Technical provenance keys (``TECHNICAL_METADATA_KEYS``) are excluded from
+    ``expected_attributes`` and ``missing_attributes``. Any declared expected
+    attribute absent from ``record_fields`` is recorded in
+    ``missing_attributes`` so policy evaluation fails closed to ``ABSTAIN``.
     If ``record_fields`` is omitted (or none of the owning attributes exist),
     ``attributes`` is left empty so policy evaluation fails closed to ``ABSTAIN``.
     """
     chunk = getattr(attributed_chunk, "chunk", attributed_chunk)
-    source_attributes = tuple(getattr(attributed_chunk, "source_attributes", ()))
+    raw_source_attributes = tuple(getattr(attributed_chunk, "source_attributes", None) or ())
+    expected_attrs = tuple(
+        dict.fromkeys(
+            attr for attr in raw_source_attributes if attr not in TECHNICAL_METADATA_KEYS
+        )
+    )
 
     chunk_attrs: dict[str, Any] = {}
+    missing_attrs: list[str] = []
     if record_fields is not None:
-        if source_attributes:
-            for attr_name in source_attributes:
-                if attr_name in record_fields:
-                    chunk_attrs[attr_name] = record_fields[attr_name]
-        else:
-            chunk_attrs = {}
+        for attr_name in expected_attrs:
+            if attr_name in record_fields:
+                chunk_attrs[attr_name] = record_fields[attr_name]
+            else:
+                missing_attrs.append(attr_name)
+    else:
+        missing_attrs = list(expected_attrs)
 
     return evidence_from_document(
         chunk,
         attributes=chunk_attrs,
         entity_ids=entity_ids,
         chunk_id=_optional_str(getattr(chunk, "chunk_id", None)),
+        expected_attributes=expected_attrs,
+        missing_attributes=tuple(missing_attrs),
     )

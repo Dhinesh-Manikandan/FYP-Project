@@ -8,10 +8,12 @@ SSN-like tokens).
 
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from .models import (
+    DisclosureRecord,
     PolicyDecision,
     PrivacyAction,
     ScreeningFinding,
@@ -19,6 +21,8 @@ from .models import (
     strictest_action,
 )
 from .policy import PrivacyPolicy
+
+_PLACEHOLDER_TOKEN_RE = re.compile(r"^\[[A-Z0-9_]+\]$")
 
 _COMMON_PII_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
     (
@@ -49,6 +53,86 @@ def _value_present_in_text(text: str, value: str) -> bool:
     right_bound = r"(?!\w)" if cleaned[-1].isalnum() else ""
     pattern = re.compile(f"{left_bound}{escaped}{right_bound}", flags=re.IGNORECASE)
     return pattern.search(text) is not None
+
+
+def _is_placeholder_token(value: str) -> bool:
+    """Return True for bracketed redaction/placeholder tokens like [HEALTHCARE_FACILITY]."""
+    return bool(_PLACEHOLDER_TOKEN_RE.fullmatch(value.strip()))
+
+
+def _unreleased_disclosure_records(
+    decisions: Sequence[PolicyDecision],
+) -> Tuple[DisclosureRecord, ...]:
+    """Preserve all upstream disclosure records marked released_in_response=False.
+
+    Clears raw ``ALLOW`` values from post-screening records while preserving
+    all provenance fields, ``GENERALIZE`` values, and ``REDACT``/``ABSTAIN``
+    semantics.
+    """
+    return tuple(
+        replace(
+            record,
+            released_in_response=False,
+            transformed_value=(
+                None
+                if record.applied_action == PrivacyAction.ALLOW
+                else record.transformed_value
+            ),
+        )
+        for decision in decisions
+        for record in decision.disclosure_records
+    )
+
+
+def _evaluate_disclosure_records(
+    screened_text: str,
+    decisions: Sequence[PolicyDecision],
+) -> Tuple[DisclosureRecord, ...]:
+    """Evaluate per-record conservative release detection against ``screened_text``.
+
+    Matching is conservative literal detection, not character-level source
+    attribution: if two documents share the same transformed value and that
+    value appears once in ``screened_text``, both records are marked released.
+
+    After release detection completes, ``ALLOW`` records have
+    ``transformed_value`` cleared to ``None`` so raw clinical values do not
+    survive on ``ScreeningResult.disclosure_records``.
+    """
+    visible_text = re.sub(r"\[[A-Z0-9_]+\]", " ", screened_text)
+    evaluated: List[DisclosureRecord] = []
+    for decision in decisions:
+        for record in decision.disclosure_records:
+            released = False
+            if (
+                decision.action != PrivacyAction.ABSTAIN
+                and record.applied_action in (PrivacyAction.ALLOW, PrivacyAction.GENERALIZE)
+                and not record.value_was_missing
+                and record.transformed_value is not None
+            ):
+                if record.applied_action == PrivacyAction.ALLOW:
+                    released = _value_present_in_text(
+                        visible_text, record.transformed_value
+                    )
+                else:
+                    released = (
+                        not _is_placeholder_token(record.transformed_value)
+                        and _value_present_in_text(
+                            visible_text, record.transformed_value
+                        )
+                    )
+            post_value = (
+                None
+                if record.applied_action == PrivacyAction.ALLOW
+                else record.transformed_value
+            )
+            evaluated.append(
+                replace(
+                    record,
+                    released_in_response=released,
+                    transformed_value=post_value,
+                )
+            )
+    return tuple(evaluated)
 
 
 def _confirmed_disclosed_attributes(
@@ -117,6 +201,7 @@ def screen_response(
             screened_text=policy.abstain_message,
             reason="Empty response abstained by fail-closed screener.",
             abstained=True,
+            disclosure_records=_unreleased_disclosure_records(decisions),
         )
 
     screened = response_text
@@ -224,6 +309,7 @@ def screen_response(
             findings=tuple(findings),
             disclosed_attributes=(),
             abstained=True,
+            disclosure_records=_unreleased_disclosure_records(decisions),
         )
 
     if findings and redaction_ratio > max_redaction_ratio:
@@ -239,6 +325,7 @@ def screen_response(
             findings=tuple(findings),
             disclosed_attributes=(),
             abstained=True,
+            disclosure_records=_unreleased_disclosure_records(decisions),
         )
 
     # Only report allowed attributes whose actual values appear in the final screened text.
@@ -255,7 +342,10 @@ def screen_response(
             findings=tuple(findings),
             disclosed_attributes=(),
             abstained=True,
+            disclosure_records=_unreleased_disclosure_records(decisions),
         )
+
+    evaluated_records = _evaluate_disclosure_records(screened, decisions)
 
     if not findings:
         return ScreeningResult(
@@ -267,6 +357,7 @@ def screen_response(
             findings=(),
             disclosed_attributes=disclosed,
             abstained=False,
+            disclosure_records=evaluated_records,
         )
 
     return ScreeningResult(
@@ -281,4 +372,5 @@ def screen_response(
         findings=tuple(findings),
         disclosed_attributes=disclosed,
         abstained=False,
+        disclosure_records=evaluated_records,
     )
